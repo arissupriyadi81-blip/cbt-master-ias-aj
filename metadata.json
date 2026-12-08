@@ -1,0 +1,6 @@
+{
+  "name": "Sistem Ujian Online Al-Jannah",
+  "description": "Aplikasi web manajemen ujian online terpadu untuk unit pendidikan Pra Dasar, SD, SMP, dan SMA Al-Jannah.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

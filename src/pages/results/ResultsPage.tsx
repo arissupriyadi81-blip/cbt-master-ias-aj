@@ -1,0 +1,492 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import * as XLSX from 'xlsx';
+import { Award, Download, Printer, TrendingDown, TrendingUp, Users } from 'lucide-react';
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import { StatCard } from '../../components/common/StatCard';
+import { DataTable, type TableColumn } from '../../components/common/DataTable';
+import { useAuth } from '../../contexts/AuthContext';
+import { useToast } from '../../contexts/ToastContext';
+import { apiFetch } from '../../services/api';
+import { computeResultAnalytics } from '../../utils/examLogic';
+import {
+  EDUCATION_UNITS,
+  type AcademicYear,
+  type ExamSchedule,
+  type ResultRow,
+  type SchoolProfile,
+  type Semester,
+} from '../../types';
+
+export function ResultsPage() {
+  const { user, brand } = useAuth();
+  const { showToast } = useToast();
+
+  const [rows, setRows] = useState<ResultRow[]>([]);
+  const [academicYears, setAcademicYears] = useState<AcademicYear[]>([]);
+  const [semesters, setSemesters] = useState<Semester[]>([]);
+  const [schedules, setSchedules] = useState<ExamSchedule[]>([]);
+  const [schoolProfile, setSchoolProfile] = useState<SchoolProfile | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const [search, setSearch] = useState('');
+  const [yearFilter, setYearFilter] = useState('Semua');
+  const [semesterFilter, setSemesterFilter] = useState('Semua');
+  const [unitFilter, setUnitFilter] = useState('Semua');
+  const [classFilter, setClassFilter] = useState('Semua');
+  const [scheduleFilter, setScheduleFilter] = useState('Semua');
+  const [breakdownTab, setBreakdownTab] = useState<'unit' | 'kelas' | 'mapel'>('unit');
+
+  const fetchResults = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await apiFetch<{
+        rows: ResultRow[];
+        academic_years: AcademicYear[];
+        semesters: Semester[];
+        schedules: ExamSchedule[];
+        school_profile: SchoolProfile;
+      }>('/api/results');
+      setRows(res.rows);
+      setAcademicYears(res.academic_years);
+      setSemesters(res.semesters);
+      setSchedules(res.schedules);
+      setSchoolProfile(res.school_profile);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal memuat hasil ujian.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchResults();
+  }, [fetchResults]);
+
+  const availableClasses = useMemo(() => {
+    const classes = new Set<string>();
+    for (const r of rows) {
+      if (unitFilter === 'Semua' || r.participant.unit === unitFilter) {
+        classes.add(r.participant.class_name);
+      }
+    }
+    return Array.from(classes).sort();
+  }, [rows, unitFilter]);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return rows.filter((r) => {
+      if (yearFilter !== 'Semua' && r.schedule.academic_year_id !== yearFilter) return false;
+      if (semesterFilter !== 'Semua' && r.schedule.semester_id !== semesterFilter) return false;
+      if (unitFilter !== 'Semua' && r.participant.unit !== unitFilter) return false;
+      if (classFilter !== 'Semua' && r.participant.class_name !== classFilter) return false;
+      if (scheduleFilter !== 'Semua' && r.schedule.id !== scheduleFilter) return false;
+      if (
+        q &&
+        !r.participant.full_name.toLowerCase().includes(q) &&
+        !r.participant.participant_code.toLowerCase().includes(q) &&
+        !r.schedule.name.toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [rows, yearFilter, semesterFilter, unitFilter, classFilter, scheduleFilter, search]);
+
+  const analytics = useMemo(
+    () => computeResultAnalytics(filtered.map((r) => r.result)),
+    [filtered],
+  );
+
+  const breakdownRows = useMemo(() => {
+    const groups = new Map<string, ResultRow[]>();
+    for (const item of filtered) {
+      const key =
+        breakdownTab === 'unit'
+          ? item.participant.unit
+          : breakdownTab === 'kelas'
+            ? item.participant.class_name
+              ? `${item.participant.unit} · ${item.participant.class_name}`
+              : `${item.participant.unit} · Guru (Tanpa Kelas)`
+            : `${item.bank.subject} (${item.bank.unit})`;
+      const arr = groups.get(key) || [];
+      arr.push(item);
+      groups.set(key, arr);
+    }
+    return Array.from(groups.entries()).map(([label, items]) => {
+      const summary = computeResultAnalytics(items.map((i) => i.result));
+      return { label, ...summary };
+    });
+  }, [filtered, breakdownTab]);
+
+  const handleExportExcel = () => {
+    const detailRows = filtered.map((r, idx) => ({
+      No: idx + 1,
+      Nama_Peserta: r.participant.full_name,
+      Kode_Peserta: r.participant.participant_code,
+      Unit: r.participant.unit,
+      Kelas: r.participant.class_name,
+      Nama_Ujian: r.schedule.name,
+      Mata_Pelajaran: r.bank.subject,
+      Nilai: r.result.percentage,
+      KKM: r.result.kkm,
+      Status_Ketuntasan: r.result.is_passed ? 'Tuntas' : 'Belum Tuntas',
+      Waktu_Mulai: new Date(r.result.started_at).toLocaleString('id-ID'),
+      Waktu_Selesai: new Date(r.result.finished_at).toLocaleString('id-ID'),
+      Durasi_Menit: Math.max(1, Math.round(r.result.duration_seconds / 60)),
+    }));
+
+    const summaryRows = [
+      { Metrik: 'Jumlah Peserta', Nilai: analytics.count },
+      { Metrik: 'Nilai Tertinggi', Nilai: analytics.highest },
+      { Metrik: 'Nilai Terendah', Nilai: analytics.lowest },
+      { Metrik: 'Rata-rata', Nilai: analytics.average },
+      { Metrik: 'Median', Nilai: analytics.median },
+      { Metrik: 'Peserta Tuntas', Nilai: analytics.passCount },
+      { Metrik: 'Peserta Belum Tuntas', Nilai: analytics.failCount },
+      { Metrik: 'Persentase Ketuntasan (%)', Nilai: analytics.passRate },
+    ];
+
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(detailRows), 'Hasil Ujian');
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(summaryRows), 'Ringkasan Analisis');
+    XLSX.writeFile(wb, `Laporan_Hasil_Ujian_Al_Jannah_${new Date().toISOString().slice(0, 10)}.xlsx`);
+    showToast('Laporan Excel berhasil diekspor', 'success');
+  };
+
+  const columns: TableColumn<ResultRow>[] = [
+    {
+      key: 'participant',
+      header: 'Peserta',
+      render: (r) => (
+        <div>
+          <p className="font-semibold text-slate-900 dark:text-slate-100">
+            {r.participant.full_name}
+          </p>
+          <p className="text-xs text-slate-500 font-mono">
+            {r.participant.participant_code} · {r.participant.unit}
+            {r.participant.class_name ? ` ${r.participant.class_name}` : ''}
+          </p>
+        </div>
+      ),
+    },
+    {
+      key: 'exam',
+      header: 'Ujian & Mapel',
+      render: (r) => (
+        <div>
+          <p className="text-xs font-medium text-slate-900 dark:text-slate-100">
+            {r.schedule.name}
+          </p>
+          <p className="text-xs text-slate-500">{r.bank.subject}</p>
+        </div>
+      ),
+    },
+    {
+      key: 'score',
+      header: 'Nilai / KKM',
+      align: 'right',
+      render: (r) => (
+        <span className="font-bold tabular-nums">
+          {r.result.percentage} <span className="text-xs font-normal text-slate-500">/ {r.result.kkm}</span>
+        </span>
+      ),
+    },
+    {
+      key: 'passed',
+      header: 'Ketuntasan',
+      render: (r) => (
+        <span
+          className={`text-xs font-semibold ${
+            r.result.is_passed
+              ? 'text-emerald-700 dark:text-emerald-400'
+              : 'text-red-600 dark:text-red-400'
+          }`}
+        >
+          {r.result.is_passed ? 'Tuntas' : 'Belum Tuntas'}
+        </span>
+      ),
+    },
+    {
+      key: 'duration',
+      header: 'Waktu & Durasi',
+      render: (r) => (
+        <div className="text-xs tabular-nums">
+          <p>{new Date(r.result.finished_at).toLocaleString('id-ID')}</p>
+          <p className="text-slate-500">
+            Durasi: {Math.max(1, Math.round(r.result.duration_seconds / 60))} menit
+          </p>
+        </div>
+      ),
+    },
+  ];
+
+  return (
+    <div className="space-y-6">
+      {/* Print Header */}
+      <div className="hidden print:flex items-center gap-4 pb-4 border-b border-slate-300">
+        <img
+          src={schoolProfile?.logo_url || brand.logo_url}
+          alt={brand.school_name}
+          className="w-14 h-14 object-contain"
+        />
+        <div>
+          <h1 className="text-lg font-bold">{schoolProfile?.school_name || brand.school_name}</h1>
+          <p className="text-xs text-slate-600">{schoolProfile?.address}</p>
+          <p className="text-sm font-semibold mt-1">Laporan Hasil Ujian &amp; Analisis Ketuntasan</p>
+        </div>
+      </div>
+
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 no-print">
+        <div>
+          <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+            Hasil Ujian &amp; Analisis Nilai
+          </h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Evaluasi capaian nilai, median, distribusi, ketuntasan KKM, serta ekspor laporan.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleExportExcel}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-emerald-700 hover:bg-emerald-800 text-white"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Export Excel</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            <span>Cetak Laporan</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Analytics Summary Cards */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <StatCard
+          label="Rata-rata & Median"
+          value={analytics.average}
+          helper={`Median: ${analytics.median}`}
+          icon={<Award className="w-5 h-5" />}
+          accent="sky"
+        />
+        <StatCard
+          label="Nilai Tertinggi"
+          value={analytics.highest}
+          helper={`Dari ${analytics.count} peserta`}
+          icon={<TrendingUp className="w-5 h-5" />}
+          accent="emerald"
+        />
+        <StatCard
+          label="Nilai Terendah"
+          value={analytics.lowest}
+          helper="Skala 0 - 100"
+          icon={<TrendingDown className="w-5 h-5" />}
+          accent="amber"
+        />
+        <StatCard
+          label="Ketuntasan KKM"
+          value={`${analytics.passRate}%`}
+          helper={`Tuntas: ${analytics.passCount} · Belum: ${analytics.failCount}`}
+          icon={<Users className="w-5 h-5" />}
+          accent="emerald"
+        />
+      </div>
+
+      {/* Charts & Breakdown */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <div className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 mb-1">
+            Distribusi Nilai Peserta
+          </h3>
+          <p className="text-xs text-slate-500 mb-4">Rentang nilai sesuai filter aktif</p>
+          <div className="h-56">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={analytics.distribution}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#cbd5e1" opacity={0.35} />
+                <XAxis dataKey="range" interval={0} tick={{ fontSize: 11 }} />
+                <YAxis allowDecimals={false} tick={{ fontSize: 12 }} />
+                <Tooltip />
+                <Bar dataKey="count" name="Peserta" fill="#047857" radius={[6, 6, 0, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+
+        <div className="lg:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Analisis Perbandingan Nilai
+              </h3>
+              <p className="text-xs text-slate-500">
+                Rincian capaian berdasarkan unit, kelas, atau mata pelajaran
+              </p>
+            </div>
+            <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg self-start no-print">
+              {(
+                [
+                  { id: 'unit', label: 'Unit' },
+                  { id: 'kelas', label: 'Kelas' },
+                  { id: 'mapel', label: 'Mapel' },
+                ] as const
+              ).map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setBreakdownTab(t.id)}
+                  className={`px-3 py-1 text-xs font-medium rounded-md transition-colors ${
+                    breakdownTab === t.id
+                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
+                  <th className="py-2 font-semibold">Kelompok</th>
+                  <th className="py-2 font-semibold text-right">Peserta</th>
+                  <th className="py-2 font-semibold text-right">Rata-rata</th>
+                  <th className="py-2 font-semibold text-right">Tertinggi</th>
+                  <th className="py-2 font-semibold text-right">Ketuntasan</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 dark:divide-slate-800 tabular-nums">
+                {breakdownRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="py-6 text-center text-slate-500">
+                      Tidak ada data untuk dianalisis.
+                    </td>
+                  </tr>
+                ) : (
+                  breakdownRows.map((b) => (
+                    <tr key={b.label}>
+                      <td className="py-2.5 font-medium text-slate-900 dark:text-slate-100">
+                        {b.label}
+                      </td>
+                      <td className="py-2.5 text-right">{b.count}</td>
+                      <td className="py-2.5 text-right font-semibold">{b.average}</td>
+                      <td className="py-2.5 text-right">{b.highest}</td>
+                      <td className="py-2.5 text-right text-emerald-700 dark:text-emerald-400 font-semibold">
+                        {b.passRate}%
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      {/* Results Table with Filters */}
+      <DataTable
+        data={filtered}
+        columns={columns}
+        keyExtractor={(r) => r.result.id}
+        loading={loading}
+        error={error}
+        onRetry={fetchResults}
+        searchValue={search}
+        onSearchChange={setSearch}
+        searchPlaceholder="Cari nama peserta, kode, atau ujian..."
+        filters={
+          <>
+            <select
+              aria-label="Filter Tahun Ajaran"
+              value={yearFilter}
+              onChange={(e) => setYearFilter(e.target.value)}
+              className="px-2.5 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+            >
+              <option value="Semua">Semua Tahun</option>
+              {academicYears.map((y) => (
+                <option key={y.id} value={y.id}>
+                  {y.name}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Filter Semester"
+              value={semesterFilter}
+              onChange={(e) => setSemesterFilter(e.target.value)}
+              className="px-2.5 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+            >
+              <option value="Semua">Semua Semester</option>
+              {semesters.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+            {user?.unit === 'Semua Unit' && (
+              <select
+                aria-label="Filter Unit"
+                value={unitFilter}
+                onChange={(e) => {
+                  setUnitFilter(e.target.value);
+                  setClassFilter('Semua');
+                }}
+                className="px-2.5 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+              >
+                <option value="Semua">Semua Unit</option>
+                {EDUCATION_UNITS.map((u) => (
+                  <option key={u} value={u}>
+                    {u}
+                  </option>
+                ))}
+              </select>
+            )}
+            <select
+              aria-label="Filter Kelas"
+              value={classFilter}
+              onChange={(e) => setClassFilter(e.target.value)}
+              className="px-2.5 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+            >
+              <option value="Semua">Semua Kelas</option>
+              {availableClasses.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Filter Ujian"
+              value={scheduleFilter}
+              onChange={(e) => setScheduleFilter(e.target.value)}
+              className="px-2.5 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+            >
+              <option value="Semua">Semua Ujian</option>
+              {schedules.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+          </>
+        }
+      />
+    </div>
+  );
+}
