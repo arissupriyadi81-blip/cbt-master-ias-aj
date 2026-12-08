@@ -1,10 +1,12 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Eye, EyeOff, Lock, Moon, Sun, User } from 'lucide-react';
+import { Copy, Database, Download, Eye, EyeOff, Lock, Moon, RefreshCw, Sun, User } from 'lucide-react';
+import { SUPABASE_SCHEMA_SQL } from '../../data/supabaseSchemaSql';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useToast } from '../../contexts/ToastContext';
 import { apiFetch } from '../../services/api';
+import { getSupabaseConfig, saveRuntimeSupabaseConfig } from '../../services/supabaseClient';
 
 function EducationPatternBackground() {
   return (
@@ -86,7 +88,7 @@ function EducationPatternBackground() {
 }
 
 export function LoginPage() {
-  const { user, brand, login, claimAdmin } = useAuth();
+  const { user, brand, refreshBrand, login, claimAdmin } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const { showToast } = useToast();
   const navigate = useNavigate();
@@ -101,6 +103,10 @@ export function LoginPage() {
   const [adminUsername, setAdminUsername] = useState('admin');
   const [claimPassword, setClaimPassword] = useState('');
   const [claimMode, setClaimMode] = useState(false);
+  const [supabaseSetupError, setSupabaseSetupError] = useState<string | null>(null);
+  const [checkingSetup, setCheckingSetup] = useState(false);
+
+  const supabaseCfg = getSupabaseConfig();
 
   useEffect(() => {
     if (user) {
@@ -108,25 +114,62 @@ export function LoginPage() {
     }
   }, [user, navigate]);
 
+  const checkClaimStatus = useCallback(async () => {
+    setCheckingSetup(true);
+    try {
+      const res = await apiFetch<{
+        admin_claimed: boolean;
+        admin_username: string;
+      }>('/api/auth/claim-status');
+      setAdminClaimed(res.admin_claimed);
+      setAdminUsername(res.admin_username);
+      setSupabaseSetupError(null);
+      await refreshBrand();
+    } catch (err) {
+      if (getSupabaseConfig().source !== 'unconfigured') {
+        setSupabaseSetupError(
+          err instanceof Error
+            ? err.message
+            : 'Database Supabase belum siap. Jalankan Script SQL terbaru di SQL Editor.',
+        );
+      }
+    } finally {
+      setCheckingSetup(false);
+    }
+  }, [refreshBrand]);
+
   useEffect(() => {
-    apiFetch<{
-      admin_claimed: boolean;
-      admin_username: string;
-    }>('/api/auth/claim-status')
-      .then((res) => {
-        setAdminClaimed(res.admin_claimed);
-        setAdminUsername(res.admin_username);
-      })
-      .catch(() => {
-        // Ignore transient fetch issues
-      });
-  }, []);
+    checkClaimStatus();
+  }, [checkClaimStatus]);
+
+  const handleCopySql = () => {
+    navigator.clipboard?.writeText(SUPABASE_SCHEMA_SQL);
+    showToast('Script SQL terbaru disalin ke clipboard', 'success');
+  };
+
+  const handleDownloadSql = () => {
+    const blob = new Blob([SUPABASE_SCHEMA_SQL], { type: 'text/sql' });
+    const dl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = dl;
+    a.download = 'aljannah_supabase_schema_rls.sql';
+    a.click();
+    URL.revokeObjectURL(dl);
+    showToast('File SQL instalasi diunduh', 'success');
+  };
+
+  const handleDisconnectRuntime = () => {
+    saveRuntimeSupabaseConfig('', '');
+    setSupabaseSetupError(null);
+    checkClaimStatus();
+    showToast('Beralih ke mode preview lokal.', 'info');
+  };
 
   const handleLogin = async (e: FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
     if (!identifier.trim() || !password) {
-      setErrorMsg('Username/email dan kata sandi wajib diisi.');
+      setErrorMsg('Username dan password wajib diisi.');
       return;
     }
     setSubmitting(true);
@@ -208,11 +251,61 @@ export function LoginPage() {
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
               {claimMode
                 ? `Tetapkan kata sandi awal untuk akun "${adminUsername}" sebelum memulai.`
-                : 'Gunakan username, kode peserta, atau email terdaftar Anda.'}
+                : 'Masuk menggunakan username dan password akun Anda.'}
             </p>
           </div>
 
-          {!adminClaimed && !claimMode && (
+          {supabaseSetupError && (
+            <div className="mb-5 p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 space-y-3 text-xs">
+              <div className="flex items-start gap-2 text-amber-900 dark:text-amber-200">
+                <Database className="w-4 h-4 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-semibold">Setup SQL Database Supabase Diperlukan</p>
+                  <p className="mt-0.5 text-amber-800 dark:text-amber-300 leading-relaxed">
+                    {supabaseSetupError}
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={handleCopySql}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white font-medium"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>Salin Script SQL</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadSql}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/50 font-medium"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Unduh .sql</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={checkClaimStatus}
+                  disabled={checkingSetup}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/50 font-medium"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${checkingSetup ? 'animate-spin' : ''}`} />
+                  <span>Coba Lagi</span>
+                </button>
+                {supabaseCfg.source === 'runtime' && (
+                  <button
+                    type="button"
+                    onClick={handleDisconnectRuntime}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-amber-800 dark:text-amber-300 underline"
+                  >
+                    Mode Lokal
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {!supabaseSetupError && !adminClaimed && !claimMode && (
             <div className="mb-5 p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 flex items-start justify-between gap-3">
               <div className="text-xs text-amber-900 dark:text-amber-200">
                 <p className="font-semibold">Aktivasi Administrator Pertama</p>
@@ -296,7 +389,7 @@ export function LoginPage() {
                   htmlFor="login-identifier"
                   className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
                 >
-                  Username, Email, atau Kode Peserta
+                  Username
                 </label>
                 <div className="relative">
                   <User className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -306,7 +399,7 @@ export function LoginPage() {
                     autoComplete="username"
                     value={identifier}
                     onChange={(e) => setIdentifier(e.target.value)}
-                    placeholder="Contoh: admin, operator, atau SD-2026-001"
+                    placeholder="Masukkan username"
                     className="w-full pl-9 pr-3 py-2.5 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-600/30 focus:border-emerald-600"
                   />
                 </div>
@@ -317,7 +410,7 @@ export function LoginPage() {
                   htmlFor="login-password"
                   className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
                 >
-                  Kata Sandi
+                  Password
                 </label>
                 <div className="relative">
                   <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -327,13 +420,13 @@ export function LoginPage() {
                     autoComplete="current-password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Masukkan kata sandi"
+                    placeholder="Masukkan password"
                     className="w-full pl-9 pr-10 py-2.5 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-600/30 focus:border-emerald-600"
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword((s) => !s)}
-                    aria-label={showPassword ? 'Sembunyikan kata sandi' : 'Tampilkan kata sandi'}
+                    aria-label={showPassword ? 'Sembunyikan password' : 'Tampilkan password'}
                     className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
                   >
                     {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}

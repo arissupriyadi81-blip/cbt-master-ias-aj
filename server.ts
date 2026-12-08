@@ -395,7 +395,7 @@ function sanitizeParticipant(p: StoredDatabase['participants'][number]) {
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '10mb' }));
+  app.use(express.json({ limit: '12mb' }));
 
   // CSRF / Origin validation for cookie-authenticated mutations
   app.use('/api', (req: Request, res: Response, next: NextFunction) => {

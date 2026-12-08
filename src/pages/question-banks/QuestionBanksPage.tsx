@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
-import * as XLSX from 'xlsx';
 import {
   Copy,
   Download,
   Edit2,
   Eye,
   FilePlus2,
+  FileSpreadsheet,
   Plus,
   Trash2,
   Upload,
@@ -14,16 +14,22 @@ import {
 import { DataTable, type TableColumn } from '../../components/common/DataTable';
 import { Modal } from '../../components/common/Modal';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
+import { QuestionImportModal } from '../../components/question-banks/QuestionImportModal';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { apiFetch } from '../../services/api';
+import {
+  downloadQuestionTemplateExcel,
+  exportQuestionsToExcel,
+  parseQuestionExcelBuffer,
+  type ValidatedImportQuestionRow,
+} from '../../utils/questionExcel';
 import {
   EDUCATION_UNITS,
   type AcademicYear,
   type EducationUnit,
   type Question,
   type QuestionBank,
-  type QuestionType,
   type Semester,
 } from '../../types';
 
@@ -63,6 +69,9 @@ export function QuestionBanksPage() {
     bank: QuestionBank;
     questions: Question[];
   } | null>(null);
+  const [importTargetBank, setImportTargetBank] = useState<QuestionBank | null>(null);
+  const [importRows, setImportRows] = useState<ValidatedImportQuestionRow[]>([]);
+  const [importing, setImporting] = useState(false);
 
   const fetchBanks = useCallback(async () => {
     setLoading(true);
@@ -200,34 +209,21 @@ export function QuestionBanksPage() {
     }
   };
 
+  const handleDownloadTemplate = () => {
+    downloadQuestionTemplateExcel();
+    showToast('Template Excel butir soal berhasil diunduh', 'success');
+  };
+
   const handleExportExcel = async (b: QuestionBank) => {
     try {
       const res = await apiFetch<{ bank: QuestionBank; questions: Question[] }>(
         `/api/question-banks/${b.id}/questions`,
       );
-      const rows = res.questions.map((q, idx) => ({
-        no: idx + 1,
-        jenis_soal: q.question_type,
-        pertanyaan: q.prompt,
-        opsi_a: q.options[0]?.option_text || '',
-        opsi_b: q.options[1]?.option_text || '',
-        opsi_c: q.options[2]?.option_text || '',
-        opsi_d: q.options[3]?.option_text || '',
-        kunci:
-          typeof q.correct_answer === 'string'
-            ? q.correct_answer
-            : q.options
-                .filter((o) => o.is_correct)
-                .map((o) => o.label)
-                .join(','),
-        bobot: q.weight,
-        tingkat_kesulitan: q.difficulty,
-        pembahasan: q.explanation,
-      }));
-      const ws = XLSX.utils.json_to_sheet(rows);
-      const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, ws, 'Bank Soal');
-      XLSX.writeFile(wb, `${b.code}_${b.subject}.xlsx`);
+      if (res.questions.length === 0) {
+        showToast('Belum ada soal di bank soal ini untuk diekspor', 'warning');
+        return;
+      }
+      exportQuestionsToExcel(b, res.questions);
       showToast('Bank soal berhasil diekspor ke Excel', 'success');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Gagal mengekspor bank soal', 'error');
@@ -236,68 +232,50 @@ export function QuestionBanksPage() {
 
   const handleImportQuestionsExcel = async (
     e: ChangeEvent<HTMLInputElement>,
-    bankId: string,
+    bank: QuestionBank,
   ) => {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
       const buf = await file.arrayBuffer();
-      const wb = XLSX.read(buf, { type: 'array' });
-      const ws = wb.Sheets[wb.SheetNames[0]];
-      const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(ws, { defval: '' });
-      const parsed = rawRows
-        .filter((r) => String(r.pertanyaan || '').trim() !== '')
-        .map((r) => {
-          const jenis = (String(r.jenis_soal || 'pilihan_ganda').trim() ||
-            'pilihan_ganda') as QuestionType;
-          const kunci = String(r.kunci || 'A')
-            .split(',')
-            .map((s) => s.trim().toUpperCase());
-          const options = ['A', 'B', 'C', 'D']
-            .map((label, idx) => {
-              const text = String(r[`opsi_${label.toLowerCase()}`] || '').trim();
-              if (!text) return null;
-              return {
-                id: `opt-${idx}`,
-                question_id: '',
-                label,
-                option_text: text,
-                is_correct: kunci.includes(label),
-                order_index: idx,
-              };
-            })
-            .filter((x): x is NonNullable<typeof x> => x !== null);
-          return {
-            question_type: jenis,
-            prompt: String(r.pertanyaan).trim(),
-            options,
-            correct_answer:
-              jenis === 'isian_singkat' || jenis === 'uraian'
-                ? String(r.kunci || '').trim()
-                : undefined,
-            weight: Number(r.bobot || 10),
-            difficulty: (String(r.tingkat_kesulitan || 'sedang') as 'mudah' | 'sedang' | 'sulit'),
-            explanation: String(r.pembahasan || ''),
-          };
-        });
-
+      const parsed = parseQuestionExcelBuffer(buf);
       if (parsed.length === 0) {
-        showToast('Tidak ada soal valid ditemukan di file Excel', 'warning');
+        showToast('Tidak ada baris soal ditemukan di file Excel', 'warning');
         return;
       }
-      const res = await apiFetch<{ added: number }>(
-        `/api/question-banks/${bankId}/questions/import`,
-        {
-          method: 'POST',
-          body: JSON.stringify({ questions: parsed }),
-        },
-      );
-      showToast(`${res.added} soal berhasil diimpor ke bank soal`, 'success');
-      fetchBanks();
+      setImportTargetBank(bank);
+      setImportRows(parsed);
     } catch {
-      showToast('Gagal mengimpor soal dari Excel', 'error');
+      showToast('Gagal membaca file Excel soal', 'error');
     } finally {
       e.target.value = '';
+    }
+  };
+
+  const handleConfirmImport = async () => {
+    if (!importTargetBank) return;
+    const validQuestions = importRows.filter((r) => r.isValid).map((r) => r.data);
+    if (validQuestions.length === 0) {
+      showToast('Tidak ada soal valid untuk diimpor', 'warning');
+      return;
+    }
+    setImporting(true);
+    try {
+      const res = await apiFetch<{ added: number }>(
+        `/api/question-banks/${importTargetBank.id}/questions/import`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ questions: validQuestions }),
+        },
+      );
+      showToast(`${res.added} soal berhasil diimpor ke ${importTargetBank.name}`, 'success');
+      setImportTargetBank(null);
+      setImportRows([]);
+      fetchBanks();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal mengimpor soal dari Excel', 'error');
+    } finally {
+      setImporting(false);
     }
   };
 
@@ -389,7 +367,7 @@ export function QuestionBanksPage() {
             <input
               type="file"
               accept=".xlsx,.xls"
-              onChange={(e) => handleImportQuestionsExcel(e, b.id)}
+              onChange={(e) => handleImportQuestionsExcel(e, b)}
               className="hidden"
             />
           </label>
@@ -433,14 +411,24 @@ export function QuestionBanksPage() {
             Kelola paket soal, KKM, duplikasi, impor/ekspor Excel, dan 6 tipe butir soal.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={openCreate}
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold bg-emerald-700 hover:bg-emerald-800 text-white self-start sm:self-auto"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Tambah Bank Soal</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          <button
+            type="button"
+            onClick={handleDownloadTemplate}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+            <span>Template Soal</span>
+          </button>
+          <button
+            type="button"
+            onClick={openCreate}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold bg-emerald-700 hover:bg-emerald-800 text-white"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Tambah Bank Soal</span>
+          </button>
+        </div>
       </div>
 
       <DataTable
@@ -729,6 +717,19 @@ export function QuestionBanksPage() {
         title="Hapus Bank Soal"
         description={`Menghapus "${deleteTarget?.name}" akan ikut menghapus seluruh butir soal di dalamnya. Lanjutkan?`}
         confirmLabel="Hapus Bank Soal"
+      />
+
+      <QuestionImportModal
+        open={Boolean(importTargetBank)}
+        bankName={importTargetBank?.name || ''}
+        rows={importRows}
+        importing={importing}
+        onClose={() => {
+          setImportTargetBank(null);
+          setImportRows([]);
+        }}
+        onConfirmImport={handleConfirmImport}
+        onDownloadTemplate={handleDownloadTemplate}
       />
     </div>
   );

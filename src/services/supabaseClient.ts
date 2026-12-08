@@ -16,24 +16,32 @@ export function getSupabaseConfig(): SupabaseConfigState {
     return { url: envUrl, anonKey: envKey, source: 'env' };
   }
 
-  const savedUrl = localStorage.getItem(STORAGE_KEY_URL)?.trim() || '';
-  const savedKey = localStorage.getItem(STORAGE_KEY_ANON)?.trim() || '';
-  if (savedUrl && savedKey) {
-    return { url: savedUrl, anonKey: savedKey, source: 'runtime' };
+  if (typeof window !== 'undefined' && typeof window.localStorage !== 'undefined') {
+    const savedUrl = window.localStorage.getItem(STORAGE_KEY_URL)?.trim() || '';
+    const savedKey = window.localStorage.getItem(STORAGE_KEY_ANON)?.trim() || '';
+    if (savedUrl && savedKey) {
+      return { url: savedUrl, anonKey: savedKey, source: 'runtime' };
+    }
   }
 
   return { url: '', anonKey: '', source: 'unconfigured' };
 }
 
+export function isSupabaseConfigured(): boolean {
+  return getSupabaseConfig().source !== 'unconfigured';
+}
+
 export function saveRuntimeSupabaseConfig(url: string, anonKey: string): void {
-  const cleanUrl = url.trim();
+  const cleanUrl = url.trim().replace(/\/+$/, '');
   const cleanKey = anonKey.trim();
-  if (!cleanUrl || !cleanKey) {
-    localStorage.removeItem(STORAGE_KEY_URL);
-    localStorage.removeItem(STORAGE_KEY_ANON);
-  } else {
-    localStorage.setItem(STORAGE_KEY_URL, cleanUrl);
-    localStorage.setItem(STORAGE_KEY_ANON, cleanKey);
+  if (typeof window !== 'undefined' && typeof window.localStorage !== 'undefined') {
+    if (!cleanUrl || !cleanKey) {
+      window.localStorage.removeItem(STORAGE_KEY_URL);
+      window.localStorage.removeItem(STORAGE_KEY_ANON);
+    } else {
+      window.localStorage.setItem(STORAGE_KEY_URL, cleanUrl);
+      window.localStorage.setItem(STORAGE_KEY_ANON, cleanKey);
+    }
   }
   cachedClient = null;
 }
@@ -46,8 +54,8 @@ export function getSupabaseClient(): SupabaseClient | null {
   if (!cachedClient) {
     cachedClient = createClient(cfg.url, cfg.anonKey, {
       auth: {
-        persistSession: true,
-        autoRefreshToken: true,
+        persistSession: false,
+        autoRefreshToken: false,
       },
     });
   }
@@ -68,24 +76,47 @@ export async function testSupabaseConnection(
   }
   const start = performance.now();
   try {
-    const client = createClient(cleanUrl, cleanKey);
+    const client = createClient(cleanUrl, cleanKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
     const { error } = await client.from('school_profiles').select('id').limit(1);
     const latencyMs = Math.round(performance.now() - start);
     if (error) {
-      if (error.message.includes('relation') || error.code === '42P01') {
+      const msg = error.message || '';
+      const lower = msg.toLowerCase();
+      if (error.code === '42P01' || lower.includes('relation') || lower.includes('schema cache')) {
         return {
-          ok: true,
+          ok: false,
           latencyMs,
           message:
-            'Terhubung ke Supabase, namun tabel database belum dibuat. Jalankan SQL Schema di halaman SQL Editor.',
+            'Terhubung ke Supabase, namun tabel database belum dibuat. Salin dan jalankan Script SQL di bawah pada Supabase Dashboard -> SQL Editor.',
         };
       }
-      return { ok: false, message: `Gagal membaca tabel: ${error.message}` };
+      if (error.code === '42501' || lower.includes('permission denied')) {
+        return {
+          ok: false,
+          latencyMs,
+          message:
+            'Izin baca tabel ditolak (permission denied for table school_profiles). Salin dan jalankan ulang Script SQL terbaru (berisi GRANT & RLS) di Supabase Dashboard -> SQL Editor.',
+        };
+      }
+      return { ok: false, latencyMs, message: `Gagal membaca tabel: ${msg}` };
     }
+
+    const { error: rpcError } = await client.rpc('app_claim_status');
+    if (rpcError) {
+      return {
+        ok: false,
+        latencyMs: Math.round(performance.now() - start),
+        message:
+          'Tabel school_profiles terbaca, namun fungsi RPC online belum terpasang. Jalankan seluruh Script SQL terbaru di Supabase Dashboard -> SQL Editor.',
+      };
+    }
+
     return {
       ok: true,
-      latencyMs,
-      message: 'Koneksi Supabase PostgreSQL & Auth berhasil diverifikasi.',
+      latencyMs: Math.round(performance.now() - start),
+      message: 'Koneksi Supabase PostgreSQL, izin tabel, dan RPC online berhasil diverifikasi.',
     };
   } catch (err) {
     return {

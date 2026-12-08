@@ -9,8 +9,10 @@ import {
   Flag,
   Maximize2,
   Save,
+  ZoomIn,
 } from 'lucide-react';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
+import { ImageLightboxModal } from '../../components/common/ImageLightboxModal';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { apiFetch } from '../../services/api';
@@ -67,6 +69,7 @@ export function StudentExamPage() {
   const [finishConfirmOpen, setFinishConfirmOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [blockedAlert, setBlockedAlert] = useState(false);
+  const [zoomedImageUrl, setZoomedImageUrl] = useState<string | null>(null);
 
   const autoSubmittedRef = useRef(false);
 
@@ -362,7 +365,8 @@ export function StudentExamPage() {
             {schedule?.name}
           </p>
           <p className="text-xs text-slate-500 truncate">
-            {user?.full_name} · {user?.class_name}
+            {user?.full_name}
+            {user?.class_name ? ` · ${user.class_name}` : user?.category ? ` · ${user.category}` : ''}
           </p>
         </div>
 
@@ -440,12 +444,25 @@ export function StudentExamPage() {
               </p>
 
               {currentQuestion.media_url && (
-                <img
-                  src={currentQuestion.media_url}
-                  alt="Gambar pendukung soal"
-                  referrerPolicy="no-referrer"
-                  className="max-h-64 rounded-lg border border-slate-200 dark:border-slate-700 object-contain"
-                />
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => setZoomedImageUrl(currentQuestion.media_url || null)}
+                    aria-label="Perbesar gambar pendukung soal"
+                    className="group relative inline-block rounded-lg border border-slate-200 dark:border-slate-700 overflow-hidden bg-slate-50 dark:bg-slate-950 focus:outline-none focus:ring-2 focus:ring-emerald-600/40 cursor-zoom-in"
+                  >
+                    <img
+                      src={currentQuestion.media_url}
+                      alt="Gambar pendukung soal"
+                      referrerPolicy="no-referrer"
+                      className="max-h-64 object-contain"
+                    />
+                    <span className="mt-1.5 mb-2 mx-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium bg-slate-900/75 text-white group-hover:bg-emerald-700 transition-colors">
+                      <ZoomIn className="w-3.5 h-3.5" />
+                      <span>Klik untuk memperbesar gambar</span>
+                    </span>
+                  </button>
+                </div>
               )}
 
               {/* Input by Question Type */}
@@ -709,6 +726,12 @@ export function StudentExamPage() {
         title="Akhiri Ujian Sekarang?"
         description={`Anda telah menjawab ${stats.answered} dari ${questions.length} soal (${stats.unanswered} belum dijawab, ${stats.flagged} ditandai). Setelah diakhiri, jawaban tidak dapat diubah lagi.`}
         confirmLabel="Ya, Akhiri & Kirim Jawaban"
+      />
+
+      <ImageLightboxModal
+        src={zoomedImageUrl}
+        alt={`Gambar Soal Nomor ${currentIdx + 1}`}
+        onClose={() => setZoomedImageUrl(null)}
       />
     </div>
   );

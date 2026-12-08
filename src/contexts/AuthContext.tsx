@@ -14,6 +14,7 @@ interface AuthContextValue {
   loading: boolean;
   brand: PublicBrand;
   refreshBrand: () => Promise<void>;
+  resetSessionForBackendSwitch: () => Promise<void>;
   login: (identifier: string, password: string) => Promise<AuthUser>;
   claimAdmin: (password: string) => Promise<AuthUser>;
   logout: () => Promise<void>;
@@ -89,9 +90,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   };
 
+  const resetSessionForBackendSwitch = useCallback(async () => {
+    setAuthToken(null);
+    setUser(null);
+    await refreshBrand();
+  }, [refreshBrand]);
+
   return (
     <AuthContext.Provider
-      value={{ user, loading, brand, refreshBrand, login, claimAdmin, logout }}
+      value={{
+        user,
+        loading,
+        brand,
+        refreshBrand,
+        resetSessionForBackendSwitch,
+        login,
+        claimAdmin,
+        logout,
+      }}
     >
       {children}
     </AuthContext.Provider>

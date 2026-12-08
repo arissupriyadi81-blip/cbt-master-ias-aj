@@ -1,10 +1,30 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { ArrowLeft, Edit2, Plus, Trash2 } from 'lucide-react';
+import {
+  ArrowLeft,
+  Download,
+  Edit2,
+  FileSpreadsheet,
+  ImagePlus,
+  Plus,
+  Trash2,
+  Upload,
+  X,
+  ZoomIn,
+} from 'lucide-react';
 import { Modal } from '../../components/common/Modal';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
+import { ImageLightboxModal } from '../../components/common/ImageLightboxModal';
+import { QuestionImportModal } from '../../components/question-banks/QuestionImportModal';
 import { useToast } from '../../contexts/ToastContext';
 import { apiFetch } from '../../services/api';
+import { readValidatedQuestionImage } from '../../utils/imageUpload';
+import {
+  downloadQuestionTemplateExcel,
+  exportQuestionsToExcel,
+  parseQuestionExcelBuffer,
+  type ValidatedImportQuestionRow,
+} from '../../utils/questionExcel';
 import type {
   DifficultyLevel,
   Question,
@@ -61,9 +81,16 @@ export function QuestionBankEditorPage() {
   const [editing, setEditing] = useState<Question | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Question | null>(null);
 
+  const [importOpen, setImportOpen] = useState(false);
+  const [importRows, setImportRows] = useState<ValidatedImportQuestionRow[]>([]);
+  const [importing, setImporting] = useState(false);
+
   const [qType, setQType] = useState<QuestionType>('pilihan_ganda');
   const [prompt, setPrompt] = useState('');
   const [mediaUrl, setMediaUrl] = useState('');
+  const [mediaError, setMediaError] = useState<string | null>(null);
+  const [mediaUploading, setMediaUploading] = useState(false);
+  const [zoomedImageUrl, setZoomedImageUrl] = useState<string | null>(null);
   const [options, setOptions] = useState<QuestionOption[]>(buildDefaultOptions('pilihan_ganda'));
   const [correctAnswer, setCorrectAnswer] = useState('');
   const [weight, setWeight] = useState(10);
@@ -95,6 +122,7 @@ export function QuestionBankEditorPage() {
     setQType('pilihan_ganda');
     setPrompt('');
     setMediaUrl('');
+    setMediaError(null);
     setOptions(buildDefaultOptions('pilihan_ganda'));
     setCorrectAnswer('');
     setWeight(10);
@@ -108,12 +136,33 @@ export function QuestionBankEditorPage() {
     setQType(q.question_type);
     setPrompt(q.prompt);
     setMediaUrl(q.media_url || '');
+    setMediaError(null);
     setOptions(q.options.length > 0 ? q.options : buildDefaultOptions(q.question_type));
     setCorrectAnswer(typeof q.correct_answer === 'string' ? q.correct_answer : '');
     setWeight(q.weight);
     setDifficulty(q.difficulty);
     setExplanation(q.explanation || '');
     setEditorOpen(true);
+  };
+
+  const handleQuestionImageUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setMediaError(null);
+    setMediaUploading(true);
+    try {
+      const result = await readValidatedQuestionImage(file);
+      if (result.ok === false) {
+        setMediaError(result.error);
+        showToast(result.error, 'error');
+        return;
+      }
+      setMediaUrl(result.dataUrl);
+      showToast(`Gambar "${file.name}" berhasil dipilih`, 'success');
+    } finally {
+      setMediaUploading(false);
+      e.target.value = '';
+    }
   };
 
   const handleTypeChange = (nextType: QuestionType) => {
@@ -173,6 +222,67 @@ export function QuestionBankEditorPage() {
     }
   };
 
+  const handleDownloadTemplate = () => {
+    downloadQuestionTemplateExcel();
+    showToast('Template Excel butir soal berhasil diunduh', 'success');
+  };
+
+  const handleExportExcel = () => {
+    if (!bank) return;
+    if (questions.length === 0) {
+      showToast('Belum ada butir soal untuk diekspor. Gunakan Download Template untuk contoh format.', 'warning');
+      return;
+    }
+    exportQuestionsToExcel(bank, questions);
+    showToast(`${questions.length} butir soal berhasil diekspor ke Excel`, 'success');
+  };
+
+  const handleImportFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const buf = await file.arrayBuffer();
+      const parsed = parseQuestionExcelBuffer(buf);
+      if (parsed.length === 0) {
+        showToast('File Excel tidak berisi baris soal. Pastikan mengisi sheet pertama sesuai template.', 'warning');
+        return;
+      }
+      setImportRows(parsed);
+      setImportOpen(true);
+    } catch {
+      showToast('Gagal membaca file Excel. Pastikan format file adalah .xlsx atau .xls', 'error');
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handleConfirmImport = async () => {
+    if (!id) return;
+    const validQuestions = importRows.filter((r) => r.isValid).map((r) => r.data);
+    if (validQuestions.length === 0) {
+      showToast('Tidak ada baris soal yang valid untuk diimpor.', 'warning');
+      return;
+    }
+    setImporting(true);
+    try {
+      const res = await apiFetch<{ added: number }>(
+        `/api/question-banks/${id}/questions/import`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ questions: validQuestions }),
+        },
+      );
+      showToast(`${res.added} butir soal berhasil diimpor ke bank soal`, 'success');
+      setImportOpen(false);
+      setImportRows([]);
+      fetchQuestions();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal mengimpor soal', 'error');
+    } finally {
+      setImporting(false);
+    }
+  };
+
   if (loading) {
     return (
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-8">
@@ -183,7 +293,7 @@ export function QuestionBankEditorPage() {
 
   return (
     <div className="space-y-4">
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <button
             type="button"
@@ -202,29 +312,78 @@ export function QuestionBankEditorPage() {
             </p>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={openNewQuestion}
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold bg-emerald-700 hover:bg-emerald-800 text-white"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Tambah Butir Soal</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleDownloadTemplate}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 hover:bg-slate-50 dark:hover:bg-slate-800"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+            <span>Template Excel</span>
+          </button>
+          <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer">
+            <Upload className="w-3.5 h-3.5" />
+            <span>Import Excel</span>
+            <input
+              type="file"
+              accept=".xlsx,.xls"
+              onChange={handleImportFileChange}
+              className="hidden"
+            />
+          </label>
+          <button
+            type="button"
+            onClick={handleExportExcel}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 hover:bg-slate-50 dark:hover:bg-slate-800"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Export Excel</span>
+          </button>
+          <button
+            type="button"
+            onClick={openNewQuestion}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold bg-emerald-700 hover:bg-emerald-800 text-white"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Tambah Butir Soal</span>
+          </button>
+        </div>
       </div>
 
       {questions.length === 0 ? (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center">
           <p className="text-sm font-semibold">Belum ada butir soal</p>
-          <p className="text-xs text-slate-500 mt-1">
-            Mulai tambahkan soal Pilihan Ganda, Kompleks, Benar/Salah, Menjodohkan, Isian, atau Uraian.
+          <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
+            Tambahkan soal satu per satu atau impor sekaligus dari file Excel menggunakan template resmi 6 tipe soal.
           </p>
-          <button
-            type="button"
-            onClick={openNewQuestion}
-            className="mt-4 px-4 py-2 text-xs font-semibold rounded-lg bg-emerald-700 text-white"
-          >
-            Buat Soal Pertama
-          </button>
+          <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              onClick={openNewQuestion}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Buat Soal Pertama</span>
+            </button>
+            <label className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer">
+              <Upload className="w-3.5 h-3.5" />
+              <span>Import dari Excel</span>
+              <input
+                type="file"
+                accept=".xlsx,.xls"
+                onChange={handleImportFileChange}
+                className="hidden"
+              />
+            </label>
+            <button
+              type="button"
+              onClick={handleDownloadTemplate}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+              <span>Download Template Excel</span>
+            </button>
+          </div>
         </div>
       ) : (
         <div className="space-y-3">
@@ -274,12 +433,25 @@ export function QuestionBankEditorPage() {
               </p>
 
               {q.media_url && (
-                <img
-                  src={q.media_url}
-                  alt="Media pendukung soal"
-                  referrerPolicy="no-referrer"
-                  className="max-h-48 rounded-lg border border-slate-200 dark:border-slate-700 object-contain"
-                />
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => setZoomedImageUrl(q.media_url || null)}
+                    aria-label={`Perbesar gambar soal nomor ${idx + 1}`}
+                    className="group relative inline-block rounded-lg border border-slate-200 dark:border-slate-700 overflow-hidden bg-slate-50 dark:bg-slate-950 cursor-zoom-in"
+                  >
+                    <img
+                      src={q.media_url}
+                      alt="Media pendukung soal"
+                      referrerPolicy="no-referrer"
+                      className="max-h-48 object-contain"
+                    />
+                    <span className="mt-1 mb-1.5 mx-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium bg-slate-900/75 text-white group-hover:bg-emerald-700 transition-colors">
+                      <ZoomIn className="w-3 h-3" />
+                      <span>Perbesar</span>
+                    </span>
+                  </button>
+                </div>
               )}
 
               {q.options.length > 0 && (
@@ -377,15 +549,81 @@ export function QuestionBankEditorPage() {
             />
           </div>
 
-          <div>
-            <label className="block text-xs font-medium mb-1">URL Gambar / Media (opsional)</label>
-            <input
-              type="url"
-              value={mediaUrl}
-              onChange={(e) => setMediaUrl(e.target.value)}
-              placeholder="https://..."
-              className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-            />
+          <div className="space-y-2">
+            <label className="block text-xs font-medium">
+              Gambar Pendukung Soal (opsional, maks. 5 MB)
+            </label>
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="inline-flex items-center gap-2 px-3 py-2 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer">
+                <ImagePlus className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                <span>{mediaUploading ? 'Memvalidasi...' : 'Upload Gambar (PNG/JPG/WEBP/GIF)'}</span>
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/svg+xml"
+                  onChange={handleQuestionImageUpload}
+                  className="hidden"
+                />
+              </label>
+              {mediaUrl && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMediaUrl('');
+                    setMediaError(null);
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-medium rounded-lg border border-red-200 dark:border-red-900 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  <span>Hapus Gambar</span>
+                </button>
+              )}
+            </div>
+
+            {!mediaUrl.startsWith('data:') && (
+              <input
+                type="url"
+                value={mediaUrl}
+                onChange={(e) => {
+                  setMediaUrl(e.target.value);
+                  setMediaError(null);
+                }}
+                placeholder="Atau tempel URL gambar eksternal (https://...)"
+                aria-label="URL Gambar Soal"
+                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+              />
+            )}
+
+            {mediaError && (
+              <p
+                role="alert"
+                className="text-xs font-medium text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 rounded-lg px-3 py-2"
+              >
+                {mediaError}
+              </p>
+            )}
+
+            {mediaUrl && (
+              <div className="p-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 flex items-center gap-3">
+                <img
+                  src={mediaUrl}
+                  alt="Preview gambar soal"
+                  referrerPolicy="no-referrer"
+                  className="h-20 w-28 object-contain rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"
+                />
+                <div className="min-w-0 text-xs text-slate-600 dark:text-slate-300">
+                  <p className="font-medium">Gambar soal siap disimpan</p>
+                  <p className="text-[11px] text-slate-500 truncate">
+                    {mediaUrl.startsWith('data:')
+                      ? 'File gambar terunggah langsung (tersimpan di database)'
+                      : mediaUrl}
+                  </p>
+                </div>
+              </div>
+            )}
+
+            <p className="text-[11px] text-slate-500">
+              Hanya file gambar (PNG, JPG, JPEG, WEBP, GIF, BMP, SVG) dengan ukuran maksimal 5 MB.
+            </p>
           </div>
 
           {(qType === 'pilihan_ganda' || qType === 'pilihan_ganda_kompleks' || qType === 'benar_salah') && (
@@ -576,6 +814,25 @@ export function QuestionBankEditorPage() {
         title="Hapus Butir Soal"
         description="Apakah Anda yakin ingin menghapus soal ini dari bank soal?"
         confirmLabel="Hapus Soal"
+      />
+
+      <QuestionImportModal
+        open={importOpen}
+        bankName={bank?.name || ''}
+        rows={importRows}
+        importing={importing}
+        onClose={() => {
+          setImportOpen(false);
+          setImportRows([]);
+        }}
+        onConfirmImport={handleConfirmImport}
+        onDownloadTemplate={handleDownloadTemplate}
+      />
+
+      <ImageLightboxModal
+        src={zoomedImageUrl}
+        alt="Gambar Pendukung Soal"
+        onClose={() => setZoomedImageUrl(null)}
       />
     </div>
   );

@@ -107,16 +107,15 @@ export function AppLayout({ children }: { children: ReactNode }) {
         <div className="w-10 h-10 rounded-lg border border-slate-200 dark:border-slate-700 overflow-hidden bg-white shrink-0 flex items-center justify-center">
           <img
             src={brand.logo_url}
-            alt={brand.school_name}
+            alt={brand.app_name}
             referrerPolicy="no-referrer"
             className="w-full h-full object-contain"
           />
         </div>
         <div className="min-w-0">
-          <p className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
-            {brand.school_name}
+          <p className="text-sm font-bold text-slate-900 dark:text-slate-100 leading-snug line-clamp-2">
+            {brand.app_name}
           </p>
-          <p className="text-xs text-slate-500 dark:text-slate-400 truncate">Sistem Ujian Online</p>
         </div>
       </div>
 
@@ -143,7 +142,9 @@ export function AppLayout({ children }: { children: ReactNode }) {
       <div className="p-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
         <div className="px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
           <p className="text-xs font-medium text-slate-700 dark:text-slate-300 truncate">
-            {supabaseCfg.source === 'unconfigured' ? 'Database Lokal Aktif' : 'Supabase Terhubung'}
+            {supabaseCfg.source === 'unconfigured'
+              ? 'Mode Preview Lokal'
+              : 'Online · Supabase PostgreSQL'}
           </p>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
             {user?.unit || 'Semua Unit'} · {user ? formatRoleLabel(user.role) : ''}
