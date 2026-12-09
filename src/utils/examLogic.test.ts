@@ -7,6 +7,7 @@ import {
   validateParticipantImportRows,
   validateBackupPayload,
   seededShuffle,
+  isAnswerProvided,
 } from './examLogic';
 import type { ExamResult, Question } from '../types';
 
@@ -166,4 +167,33 @@ test('seededShuffle produces deterministic order for identical seeds', () => {
 test('validateBackupPayload rejects mismatched app signature', () => {
   const res = validateBackupPayload({ app: 'Other', data: {} });
   assert.equal(res.valid, false);
+});
+
+test('gradeQuestion grades HTML rich-text uraian answers and isAnswerProvided ignores empty markup', () => {
+  const essayQuestion: Question = {
+    id: 'q-essay',
+    bank_id: 'b1',
+    question_type: 'uraian',
+    prompt: '<p>Jelaskan fungsi <strong>kloroplas</strong>.</p>',
+    options: [],
+    correct_answer: 'fotosintesis|klorofil',
+    weight: 20,
+    explanation: '',
+    difficulty: 'sedang',
+    order_index: 5,
+    created_at: now,
+    updated_at: now,
+  };
+
+  const graded = gradeQuestion(
+    essayQuestion,
+    '<p>Tempat terjadinya <b>fotosintesis</b> karena mengandung <i>klorofil</i>.</p>',
+  );
+  assert.equal(graded.is_correct, true);
+  assert.equal(graded.points_earned, 20);
+
+  assert.equal(isAnswerProvided('<p><br></p>'), false);
+  assert.equal(isAnswerProvided({ o1: '' }), false);
+  assert.equal(isAnswerProvided({ o1: 'Jakarta' }), true);
+  assert.equal(isAnswerProvided('<p>Jawaban</p>'), true);
 });

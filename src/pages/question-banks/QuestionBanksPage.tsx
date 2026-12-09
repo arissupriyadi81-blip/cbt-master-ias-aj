@@ -14,6 +14,7 @@ import {
 import { DataTable, type TableColumn } from '../../components/common/DataTable';
 import { Modal } from '../../components/common/Modal';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
+import { RichTextContent } from '../../components/common/RichTextContent';
 import { QuestionImportModal } from '../../components/question-banks/QuestionImportModal';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
@@ -678,9 +679,10 @@ export function QuestionBanksPage() {
                     Bobot: {q.weight} · {q.difficulty}
                   </span>
                 </div>
-                <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
-                  {q.prompt}
-                </p>
+                <RichTextContent
+                  html={q.prompt}
+                  className="text-sm font-medium text-slate-900 dark:text-slate-100"
+                />
                 {q.options.length > 0 && (
                   <ul className="space-y-1 text-xs pl-1">
                     {q.options.map((o) => (

@@ -15,10 +15,13 @@ import {
 import { Modal } from '../../components/common/Modal';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
 import { ImageLightboxModal } from '../../components/common/ImageLightboxModal';
+import { RichTextContent } from '../../components/common/RichTextContent';
+import { RichTextEditor } from '../../components/common/RichTextEditor';
 import { QuestionImportModal } from '../../components/question-banks/QuestionImportModal';
 import { useToast } from '../../contexts/ToastContext';
 import { apiFetch } from '../../services/api';
 import { readValidatedQuestionImage } from '../../utils/imageUpload';
+import { isRichTextEmpty, sanitizeRichTextHtml } from '../../utils/richText';
 import {
   downloadQuestionTemplateExcel,
   exportQuestionsToExcel,
@@ -87,6 +90,7 @@ export function QuestionBankEditorPage() {
 
   const [qType, setQType] = useState<QuestionType>('pilihan_ganda');
   const [prompt, setPrompt] = useState('');
+  const [promptError, setPromptError] = useState<string | null>(null);
   const [mediaUrl, setMediaUrl] = useState('');
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [mediaUploading, setMediaUploading] = useState(false);
@@ -121,6 +125,7 @@ export function QuestionBankEditorPage() {
     setEditing(null);
     setQType('pilihan_ganda');
     setPrompt('');
+    setPromptError(null);
     setMediaUrl('');
     setMediaError(null);
     setOptions(buildDefaultOptions('pilihan_ganda'));
@@ -135,6 +140,7 @@ export function QuestionBankEditorPage() {
     setEditing(q);
     setQType(q.question_type);
     setPrompt(q.prompt);
+    setPromptError(null);
     setMediaUrl(q.media_url || '');
     setMediaError(null);
     setOptions(q.options.length > 0 ? q.options : buildDefaultOptions(q.question_type));
@@ -174,9 +180,15 @@ export function QuestionBankEditorPage() {
   const handleSave = async (e: FormEvent) => {
     e.preventDefault();
     if (!id) return;
+    if (isRichTextEmpty(prompt)) {
+      setPromptError('Pertanyaan wajib diisi.');
+      showToast('Pertanyaan soal tidak boleh kosong.', 'warning');
+      return;
+    }
+    const cleanPrompt = sanitizeRichTextHtml(prompt);
     const payload = {
       question_type: qType,
-      prompt,
+      prompt: cleanPrompt,
       media_url: mediaUrl.trim() || undefined,
       options:
         qType === 'menjodohkan'
@@ -428,9 +440,10 @@ export function QuestionBankEditorPage() {
                 </div>
               </div>
 
-              <p className="text-sm text-slate-900 dark:text-slate-100 leading-relaxed">
-                {q.prompt}
-              </p>
+              <RichTextContent
+                html={q.prompt}
+                className="text-sm text-slate-900 dark:text-slate-100"
+              />
 
               {q.media_url && (
                 <div>
@@ -537,17 +550,18 @@ export function QuestionBankEditorPage() {
             </div>
           </div>
 
-          <div>
-            <label className="block text-xs font-medium mb-1">Pertanyaan</label>
-            <textarea
-              rows={3}
-              required
-              value={prompt}
-              onChange={(e) => setPrompt(e.target.value)}
-              placeholder="Tuliskan pertanyaan dengan jelas..."
-              className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-            />
-          </div>
+          <RichTextEditor
+            id="q-prompt-editor"
+            label="Pertanyaan"
+            value={prompt}
+            onChange={(html) => {
+              setPrompt(html);
+              if (promptError) setPromptError(null);
+            }}
+            placeholder="Tuliskan pertanyaan dengan format teks, rumus, simbol, atau daftar..."
+            minHeight={130}
+            error={promptError}
+          />
 
           <div className="space-y-2">
             <label className="block text-xs font-medium">

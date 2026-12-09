@@ -1,5 +1,6 @@
 import { Download, FileSpreadsheet } from 'lucide-react';
 import { Modal } from '../common/Modal';
+import { stripRichTextToPlain } from '../../utils/richText';
 import type { QuestionType } from '../../types';
 import type { ValidatedImportQuestionRow } from '../../utils/questionExcel';
 
@@ -128,7 +129,7 @@ export function QuestionImportModal({
                   </td>
                   <td className="px-3 py-2 max-w-xs align-top">
                     <p className="line-clamp-2 text-slate-900 dark:text-slate-100">
-                      {row.data.prompt || '-'}
+                      {stripRichTextToPlain(row.data.prompt) || '-'}
                     </p>
                   </td>
                   <td className="px-3 py-2 max-w-xs text-slate-600 dark:text-slate-300 align-top">

@@ -9,6 +9,7 @@ import type {
   ExamSchedule,
 } from '../types';
 import { EDUCATION_UNITS } from '../types';
+import { isRichTextEmpty, stripRichTextToPlain } from './richText';
 
 export interface GradedAnswerResult {
   question_id: string;
@@ -30,6 +31,22 @@ export interface ExamGradeSummary {
  */
 export function normalizeTextAnswer(value: string): string {
   return value.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+/**
+ * Checks whether an exam answer has meaningful user content (ignores empty rich-text markup).
+ */
+export function isAnswerProvided(
+  answerValue: string | string[] | Record<string, string> | null | undefined,
+): boolean {
+  if (answerValue === null || answerValue === undefined) return false;
+  if (typeof answerValue === 'string') {
+    return !isRichTextEmpty(answerValue);
+  }
+  if (Array.isArray(answerValue)) {
+    return answerValue.length > 0;
+  }
+  return Object.values(answerValue).some((v) => String(v || '').trim() !== '');
 }
 
 /**
@@ -188,7 +205,10 @@ export function gradeQuestion(
               .map((k) => normalizeTextAnswer(k))
               .filter(Boolean)
           : [];
-      const actualEssay = typeof answerValue === 'string' ? normalizeTextAnswer(answerValue) : '';
+      const actualEssay =
+        typeof answerValue === 'string'
+          ? normalizeTextAnswer(stripRichTextToPlain(answerValue))
+          : '';
       if (rubric.length > 0 && actualEssay.length > 0) {
         const hitCount = rubric.filter((kw) => actualEssay.includes(kw)).length;
         const points = Number(((hitCount / rubric.length) * maxPoints).toFixed(2));

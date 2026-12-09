@@ -13,9 +13,13 @@ import {
 } from 'lucide-react';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
 import { ImageLightboxModal } from '../../components/common/ImageLightboxModal';
+import { RichTextContent } from '../../components/common/RichTextContent';
+import { RichTextEditor } from '../../components/common/RichTextEditor';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { apiFetch } from '../../services/api';
+import { isAnswerProvided } from '../../utils/examLogic';
+import { createExamAnswerSaver, type ExamSaveStatus } from '../../utils/examSaveQueue';
 import type { ExamResult, ExamSchedule, ExamSession, QuestionType } from '../../types';
 
 interface SafeStudentQuestion {
@@ -65,13 +69,17 @@ export function StudentExamPage() {
   const [loading, setLoading] = useState(true);
   const [currentIdx, setCurrentIdx] = useState(0);
   const [secondsLeft, setSecondsLeft] = useState<number>(0);
-  const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const [saveStatus, setSaveStatus] = useState<ExamSaveStatus>('idle');
   const [finishConfirmOpen, setFinishConfirmOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [blockedAlert, setBlockedAlert] = useState(false);
   const [zoomedImageUrl, setZoomedImageUrl] = useState<string | null>(null);
 
   const autoSubmittedRef = useRef(false);
+  const answerMapRef = useRef<Record<string, StudentAnswerState>>({});
+  const saverRef = useRef<ReturnType<
+    typeof createExamAnswerSaver<StudentAnswerState['answer_value']>
+  > | null>(null);
 
   const fetchState = useCallback(async () => {
     if (!sessionId) return;
@@ -90,6 +98,7 @@ export function StudentExamPage() {
       for (const a of res.answers) {
         map[a.question_id] = { answer_value: a.answer_value, is_flagged: a.is_flagged };
       }
+      answerMapRef.current = map;
       setAnswerMap(map);
 
       if (res.session.started_at && res.session.status === 'sedang_ujian') {
@@ -109,10 +118,51 @@ export function StudentExamPage() {
     fetchState();
   }, [fetchState]);
 
+  useEffect(() => {
+    if (!sessionId) {
+      saverRef.current = null;
+      return;
+    }
+    const saver = createExamAnswerSaver<StudentAnswerState['answer_value']>({
+      debounceMs: 350,
+      persist: async ({ questionId, answer_value, is_flagged }) => {
+        await apiFetch(`/api/student/exam/${sessionId}/answer`, {
+          method: 'POST',
+          body: JSON.stringify({
+            question_id: questionId,
+            answer_value,
+            is_flagged,
+          }),
+        });
+      },
+      onStatusChange: (status) => {
+        setSaveStatus(status);
+      },
+      onError: () => {
+        showToast('Gagal menyimpan jawaban otomatis. Periksa koneksi Anda.', 'error');
+      },
+    });
+    saverRef.current = saver;
+
+    const handlePageHide = () => {
+      saver.flushAll().catch(() => {
+        // Ignore network errors during unload
+      });
+    };
+    window.addEventListener('pagehide', handlePageHide);
+
+    return () => {
+      window.removeEventListener('pagehide', handlePageHide);
+      saver.dispose();
+      saverRef.current = null;
+    };
+  }, [sessionId, showToast]);
+
   const handleSubmitExam = useCallback(async () => {
     if (!sessionId || submitting) return;
     setSubmitting(true);
     try {
+      await saverRef.current?.flushAll();
       const res = await apiFetch<{
         ok: boolean;
         show_results: boolean;
@@ -222,44 +272,58 @@ export function StudentExamPage() {
     };
   }, [session, schedule, showToast]);
 
-  const persistAnswer = async (
-    questionId: string,
-    patch: Partial<StudentAnswerState>,
-  ) => {
-    if (!sessionId || session?.status !== 'sedang_ujian') return;
-    const current = answerMap[questionId] || { answer_value: null, is_flagged: false };
-    const next = { ...current, ...patch };
-    setAnswerMap((prev) => ({ ...prev, [questionId]: next }));
-    setSaveStatus('saving');
-    try {
-      await apiFetch(`/api/student/exam/${sessionId}/answer`, {
-        method: 'POST',
-        body: JSON.stringify({
-          question_id: questionId,
-          answer_value: next.answer_value,
-          is_flagged: next.is_flagged,
-        }),
-      });
-      setSaveStatus('saved');
-    } catch {
-      setSaveStatus('idle');
-      showToast('Gagal menyimpan jawaban otomatis. Periksa koneksi Anda.', 'error');
-    }
-  };
+  const persistAnswer = useCallback(
+    (
+      questionId: string,
+      patch: Partial<StudentAnswerState>,
+      immediate = true,
+    ) => {
+      if (!sessionId || session?.status !== 'sedang_ujian') return;
+      const current = answerMapRef.current[questionId] || {
+        answer_value: null,
+        is_flagged: false,
+      };
+      const next: StudentAnswerState = { ...current, ...patch };
+      const nextMap = { ...answerMapRef.current, [questionId]: next };
+      answerMapRef.current = nextMap;
+      setAnswerMap(nextMap);
+
+      saverRef.current
+        ?.scheduleSave(
+          {
+            questionId,
+            answer_value: next.answer_value,
+            is_flagged: next.is_flagged,
+          },
+          immediate,
+        )
+        .catch(() => {
+          // Error feedback handled by saver callbacks
+        });
+    },
+    [sessionId, session?.status],
+  );
 
   const currentQuestion = questions[currentIdx];
+
+  const goToQuestion = useCallback(
+    (nextIndex: number) => {
+      if (currentQuestion) {
+        saverRef.current?.flushQuestion(currentQuestion.id).catch(() => {
+          // Error feedback handled by saver callbacks
+        });
+      }
+      setCurrentIdx(nextIndex);
+    },
+    [currentQuestion],
+  );
 
   const stats = useMemo(() => {
     let answered = 0;
     let flagged = 0;
     for (const q of questions) {
       const a = answerMap[q.id];
-      const hasVal =
-        a?.answer_value !== null &&
-        a?.answer_value !== undefined &&
-        (typeof a.answer_value !== 'string' || a.answer_value.trim() !== '') &&
-        (!Array.isArray(a.answer_value) || a.answer_value.length > 0);
-      if (hasVal) answered++;
+      if (isAnswerProvided(a?.answer_value)) answered++;
       if (a?.is_flagged) flagged++;
     }
     return { answered, flagged, unanswered: questions.length - answered };
@@ -371,13 +435,23 @@ export function StudentExamPage() {
         </div>
 
         <div className="flex items-center gap-3 shrink-0">
-          <span className="hidden sm:inline-flex items-center gap-1 text-xs text-slate-500">
+          <span
+            className={`hidden sm:inline-flex items-center gap-1 text-xs ${
+              saveStatus === 'error'
+                ? 'text-red-600 dark:text-red-400 font-medium'
+                : saveStatus === 'saved'
+                  ? 'text-emerald-700 dark:text-emerald-400'
+                  : 'text-slate-500'
+            }`}
+          >
             <Save className="w-3.5 h-3.5" />
             {saveStatus === 'saving'
-              ? 'Menyimpan...'
+              ? 'Menyimpan jawaban...'
               : saveStatus === 'saved'
-                ? 'Tersimpan otomatis'
-                : 'Auto-save aktif'}
+                ? 'Jawaban tersimpan'
+                : saveStatus === 'error'
+                  ? 'Gagal menyimpan jawaban'
+                  : 'Siap menyimpan otomatis'}
           </span>
 
           <div
@@ -439,9 +513,10 @@ export function StudentExamPage() {
                 </button>
               </div>
 
-              <p className="text-base text-slate-900 dark:text-slate-100 leading-relaxed">
-                {currentQuestion.prompt}
-              </p>
+              <RichTextContent
+                html={currentQuestion.prompt}
+                className="text-base text-slate-900 dark:text-slate-100"
+              />
 
               {currentQuestion.media_url && (
                 <div>
@@ -591,7 +666,14 @@ export function StudentExamPage() {
                         : ''
                     }
                     onChange={(e) =>
-                      persistAnswer(currentQuestion.id, { answer_value: e.target.value })
+                      persistAnswer(
+                        currentQuestion.id,
+                        { answer_value: e.target.value },
+                        false,
+                      )
+                    }
+                    onBlur={() =>
+                      saverRef.current?.flushQuestion(currentQuestion.id).catch(() => {})
                     }
                     placeholder="Ketik jawaban singkat Anda..."
                     className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
@@ -600,22 +682,25 @@ export function StudentExamPage() {
               )}
 
               {currentQuestion.question_type === 'uraian' && (
-                <div>
-                  <label className="block text-xs font-medium mb-1.5">Jawaban Uraian</label>
-                  <textarea
-                    rows={5}
-                    value={
-                      typeof currentAnswer?.answer_value === 'string'
-                        ? currentAnswer.answer_value
-                        : ''
-                    }
-                    onChange={(e) =>
-                      persistAnswer(currentQuestion.id, { answer_value: e.target.value })
-                    }
-                    placeholder="Tuliskan penjelasan jawaban Anda secara lengkap..."
-                    className="w-full px-3.5 py-2.5 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                  />
-                </div>
+                <RichTextEditor
+                  key={currentQuestion.id}
+                  id={`uraian-${currentQuestion.id}`}
+                  label="Jawaban Uraian"
+                  value={
+                    typeof currentAnswer?.answer_value === 'string'
+                      ? currentAnswer.answer_value
+                      : ''
+                  }
+                  onChange={(html) =>
+                    persistAnswer(currentQuestion.id, { answer_value: html }, false)
+                  }
+                  onBlur={() =>
+                    saverRef.current?.flushQuestion(currentQuestion.id).catch(() => {})
+                  }
+                  disablePaste={Boolean(schedule?.anti_cheat.block_copy_paste)}
+                  minHeight={180}
+                  placeholder="Tuliskan penjelasan jawaban Anda secara lengkap..."
+                />
               )}
 
               {/* Navigation Buttons */}
@@ -623,7 +708,7 @@ export function StudentExamPage() {
                 <button
                   type="button"
                   disabled={currentIdx === 0}
-                  onClick={() => setCurrentIdx((i) => Math.max(0, i - 1))}
+                  onClick={() => goToQuestion(Math.max(0, currentIdx - 1))}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-medium border border-slate-300 dark:border-slate-700 disabled:opacity-40 hover:bg-slate-100 dark:hover:bg-slate-800"
                 >
                   <ArrowLeft className="w-4 h-4" />
@@ -633,7 +718,7 @@ export function StudentExamPage() {
                 {currentIdx < questions.length - 1 ? (
                   <button
                     type="button"
-                    onClick={() => setCurrentIdx((i) => Math.min(questions.length - 1, i + 1))}
+                    onClick={() => goToQuestion(Math.min(questions.length - 1, currentIdx + 1))}
                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-semibold bg-emerald-700 hover:bg-emerald-800 text-white"
                   >
                     <span>Berikutnya</span>
@@ -642,7 +727,12 @@ export function StudentExamPage() {
                 ) : (
                   <button
                     type="button"
-                    onClick={() => setFinishConfirmOpen(true)}
+                    onClick={() => {
+                      if (currentQuestion) {
+                        saverRef.current?.flushQuestion(currentQuestion.id).catch(() => {});
+                      }
+                      setFinishConfirmOpen(true);
+                    }}
                     className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-sm font-semibold bg-emerald-700 hover:bg-emerald-800 text-white"
                   >
                     <span>Selesai Ujian</span>
@@ -667,11 +757,7 @@ export function StudentExamPage() {
           <div className="grid grid-cols-5 gap-2">
             {questions.map((q, idx) => {
               const a = answerMap[q.id];
-              const hasAnswer =
-                a?.answer_value !== null &&
-                a?.answer_value !== undefined &&
-                (typeof a.answer_value !== 'string' || a.answer_value.trim() !== '') &&
-                (!Array.isArray(a.answer_value) || a.answer_value.length > 0);
+              const hasAnswer = isAnswerProvided(a?.answer_value);
               const isCurrent = idx === currentIdx;
               const isFlagged = Boolean(a?.is_flagged);
 
@@ -689,7 +775,7 @@ export function StudentExamPage() {
                   key={q.id}
                   type="button"
                   disabled={!schedule?.allow_navigation_jump && idx !== currentIdx}
-                  onClick={() => setCurrentIdx(idx)}
+                  onClick={() => goToQuestion(idx)}
                   className={`h-10 rounded-lg border text-xs font-semibold tabular-nums transition-all ${tone} ${
                     isCurrent ? 'ring-2 ring-offset-2 ring-emerald-600 dark:ring-offset-slate-900' : ''
                   }`}

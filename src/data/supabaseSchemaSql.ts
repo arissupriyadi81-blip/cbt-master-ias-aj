@@ -773,7 +773,12 @@ BEGIN
     RETURN;
 
   ELSE
-    v_norm_actual := regexp_replace(LOWER(TRIM(COALESCE(p_answer #>> '{}', ''))), '\s+', ' ', 'g');
+    v_norm_actual := regexp_replace(
+      LOWER(TRIM(regexp_replace(COALESCE(p_answer #>> '{}', ''), '<[^>]+>', ' ', 'g'))),
+      '\s+',
+      ' ',
+      'g'
+    );
     SELECT COALESCE(array_agg(TRIM(regexp_replace(LOWER(x), '\s+', ' ', 'g'))), ARRAY[]::text[])
     INTO v_variants
     FROM unnest(string_to_array(COALESCE(v_q.correct_answer #>> '{}', ''), '|')) AS x
@@ -2132,6 +2137,10 @@ BEGIN
             WHERE a.session_id = ses.id AND a.answer_value IS NOT NULL
               AND jsonb_typeof(a.answer_value) <> 'null'
               AND a.answer_value::text <> '""'
+              AND (
+                jsonb_typeof(a.answer_value) <> 'string'
+                OR NULLIF(TRIM(regexp_replace(a.answer_value #>> '{}', '<[^>]+>', '', 'g')), '') IS NOT NULL
+              )
           ),
           'total_questions', (
             SELECT COUNT(*) FROM public.questions q WHERE q.bank_id = sch.bank_id
