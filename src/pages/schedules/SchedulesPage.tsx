@@ -1,17 +1,19 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
-import { Edit2, Plus, ShieldAlert, Trash2 } from 'lucide-react';
+import { AlertTriangle, Edit2, Plus, ShieldAlert, Trash2, Users } from 'lucide-react';
 import { DataTable, type TableColumn } from '../../components/common/DataTable';
 import { Modal } from '../../components/common/Modal';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { apiFetch } from '../../services/api';
+import { matchesScheduleForParticipant } from '../../utils/examLogic';
 import {
   EDUCATION_UNITS,
   type AcademicYear,
   type EducationUnit,
   type ExamSchedule,
   type ExamScheduleStatus,
+  type Participant,
   type QuestionBank,
   type Semester,
 } from '../../types';
@@ -22,6 +24,7 @@ export function SchedulesPage() {
 
   const [schedules, setSchedules] = useState<ExamSchedule[]>([]);
   const [banks, setBanks] = useState<QuestionBank[]>([]);
+  const [participants, setParticipants] = useState<Participant[]>([]);
   const [academicYears, setAcademicYears] = useState<AcademicYear[]>([]);
   const [semesters, setSemesters] = useState<Semester[]>([]);
   const [loading, setLoading] = useState(true);
@@ -68,16 +71,22 @@ export function SchedulesPage() {
     setLoading(true);
     setError(null);
     try {
-      const res = await apiFetch<{
-        schedules: ExamSchedule[];
-        question_banks: QuestionBank[];
-        academic_years: AcademicYear[];
-        semesters: Semester[];
-      }>('/api/schedules');
+      const [res, partRes] = await Promise.all([
+        apiFetch<{
+          schedules: ExamSchedule[];
+          question_banks: QuestionBank[];
+          academic_years: AcademicYear[];
+          semesters: Semester[];
+        }>('/api/schedules'),
+        apiFetch<{ participants: Participant[] }>('/api/participants').catch(() => ({
+          participants: [] as Participant[],
+        })),
+      ]);
       setSchedules(res.schedules);
       setBanks(res.question_banks);
       setAcademicYears(res.academic_years);
       setSemesters(res.semesters);
+      setParticipants(partRes.participants || []);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Gagal memuat jadwal ujian.');
     } finally {
@@ -90,6 +99,38 @@ export function SchedulesPage() {
   }, [fetchSchedules]);
 
   const bankMap = useMemo(() => new Map(banks.map((b) => [b.id, b])), [banks]);
+
+  const parsedTargetClasses = useMemo(
+    () =>
+      formState.target_classes_text
+        .split(',')
+        .map((c) => c.trim())
+        .filter(Boolean),
+    [formState.target_classes_text],
+  );
+
+  const availableUnitClasses = useMemo(() => {
+    const classes = new Set<string>();
+    for (const p of participants) {
+      if (p.is_active && p.unit === formState.unit && p.class_name?.trim()) {
+        classes.add(p.class_name.trim());
+      }
+    }
+    return Array.from(classes).sort((a, b) => a.localeCompare(b, 'id'));
+  }, [participants, formState.unit]);
+
+  const matchingModalParticipants = useMemo(
+    () =>
+      participants.filter(
+        (p) =>
+          p.is_active &&
+          matchesScheduleForParticipant(
+            { unit: formState.unit, target_classes: parsedTargetClasses },
+            p,
+          ),
+      ),
+    [participants, formState.unit, parsedTargetClasses],
+  );
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -112,14 +153,15 @@ export function SchedulesPage() {
       semesters.find((s) => s.academic_year_id === activeAy?.id && s.is_active) || semesters[0];
     const defaultUnit = user?.unit && user.unit !== 'Semua Unit' ? user.unit : 'SD';
     const matchingBank = banks.find((b) => b.unit === defaultUnit) || banks[0];
+    const resolvedUnit = matchingBank?.unit || defaultUnit;
 
     setEditing(null);
     setFormState({
-      name: '',
+      name: matchingBank?.exam_title || '',
       bank_id: matchingBank?.id || '',
       exam_type: 'Penilaian Akhir Semester',
-      unit: defaultUnit,
-      target_classes_text: matchingBank?.class_name || '',
+      unit: resolvedUnit,
+      target_classes_text: '',
       academic_year_id: activeAy?.id || '',
       semester_id: activeSem?.id || '',
       exam_date: new Date().toISOString().slice(0, 10),
@@ -268,12 +310,48 @@ export function SchedulesPage() {
     },
     {
       key: 'unit',
-      header: 'Unit & Kelas',
-      render: (s) => (
-        <span className="text-xs">
-          {s.unit} · {s.target_classes.length ? s.target_classes.join(', ') : 'Semua Kelas'}
-        </span>
-      ),
+      header: 'Unit & Target Peserta',
+      render: (s) => {
+        const bank = bankMap.get(s.bank_id);
+        const matchCount = participants.filter(
+          (p) => p.is_active && matchesScheduleForParticipant(s, p),
+        ).length;
+        const hasUnitMismatch = Boolean(bank && bank.unit !== s.unit);
+        const hasZeroQuestions = Boolean(bank && (bank.question_count ?? 0) === 0);
+        return (
+          <div className="text-xs space-y-0.5">
+            <p>
+              {s.unit} · {s.target_classes.length ? s.target_classes.join(', ') : 'Semua Kelas & Guru'}
+            </p>
+            {participants.length > 0 && (
+              <p
+                className={
+                  matchCount === 0
+                    ? 'text-amber-700 dark:text-amber-400 font-medium'
+                    : 'text-slate-500'
+                }
+              >
+                {matchCount} peserta cocok
+              </p>
+            )}
+            {s.status === 'draft' && (
+              <p className="text-amber-700 dark:text-amber-400 font-medium">
+                Draft: belum tampil di peserta
+              </p>
+            )}
+            {hasUnitMismatch && (
+              <p className="text-amber-700 dark:text-amber-400 font-medium">
+                Unit berbeda dari Bank Soal ({bank?.unit})
+              </p>
+            )}
+            {hasZeroQuestions && (
+              <p className="text-amber-700 dark:text-amber-400 font-medium">
+                Bank soal masih 0 butir soal
+              </p>
+            )}
+          </div>
+        );
+      },
     },
     {
       key: 'time',
@@ -420,6 +498,30 @@ export function SchedulesPage() {
             </div>
 
             <div>
+              <label className="block text-xs font-medium mb-1">Bank Soal</label>
+              <select
+                required
+                value={formState.bank_id}
+                onChange={(e) => {
+                  const nextBankId = e.target.value;
+                  const chosen = bankMap.get(nextBankId);
+                  setFormState((prev) => ({
+                    ...prev,
+                    bank_id: nextBankId,
+                    unit: chosen ? chosen.unit : prev.unit,
+                  }));
+                }}
+                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+              >
+                <option value="">Pilih Bank Soal</option>
+                {banks.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.unit} - {b.name} ({b.question_count ?? 0} soal)
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
               <label className="block text-xs font-medium mb-1">Unit Pendidikan</label>
               <select
                 value={formState.unit}
@@ -436,34 +538,62 @@ export function SchedulesPage() {
               </select>
             </div>
             <div>
-              <label className="block text-xs font-medium mb-1">Bank Soal</label>
-              <select
-                required
-                value={formState.bank_id}
-                onChange={(e) => setFormState({ ...formState, bank_id: e.target.value })}
-                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-              >
-                <option value="">Pilih Bank Soal</option>
-                {banks.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.unit} - {b.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
               <label className="block text-xs font-medium mb-1">
-                Kelas Peserta (pisahkan koma)
+                Target Kelas Peserta (opsional)
               </label>
               <input
                 type="text"
-                placeholder="Contoh: 6A, 6B (kosong = semua)"
+                placeholder="Kosong = semua siswa & guru di unit"
                 value={formState.target_classes_text}
                 onChange={(e) =>
                   setFormState({ ...formState, target_classes_text: e.target.value })
                 }
                 className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
+              {availableUnitClasses.length > 0 && (
+                <div className="mt-1.5 flex flex-wrap gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setFormState({ ...formState, target_classes_text: '' })}
+                    className={`px-2 py-0.5 rounded text-[11px] border ${
+                      parsedTargetClasses.length === 0
+                        ? 'border-emerald-600 bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 font-medium'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    Semua Kelas &amp; Guru
+                  </button>
+                  {availableUnitClasses.map((cls) => {
+                    const active = parsedTargetClasses.some(
+                      (tc) => tc.toLowerCase() === cls.toLowerCase(),
+                    );
+                    return (
+                      <button
+                        key={cls}
+                        type="button"
+                        onClick={() => {
+                          const next = active
+                            ? parsedTargetClasses.filter(
+                                (tc) => tc.toLowerCase() !== cls.toLowerCase(),
+                              )
+                            : [...parsedTargetClasses, cls];
+                          setFormState({
+                            ...formState,
+                            target_classes_text: next.join(', '),
+                          });
+                        }}
+                        className={`px-2 py-0.5 rounded text-[11px] border ${
+                          active
+                            ? 'border-emerald-600 bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 font-medium'
+                            : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {cls}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             <div>
@@ -551,6 +681,48 @@ export function SchedulesPage() {
                   className="px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
                 />
               </div>
+            </div>
+          </div>
+
+          {/* Live Participant Visibility Check */}
+          <div
+            className={`p-3 rounded-lg border text-xs flex items-start gap-2.5 ${
+              formState.status === 'draft' ||
+              (participants.length > 0 && matchingModalParticipants.length === 0) ||
+              (formState.bank_id && bankMap.get(formState.bank_id)?.unit !== formState.unit)
+                ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+                : 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-900 text-emerald-900 dark:text-emerald-200'
+            }`}
+          >
+            {formState.status === 'draft' ||
+            (participants.length > 0 && matchingModalParticipants.length === 0) ||
+            (formState.bank_id && bankMap.get(formState.bank_id)?.unit !== formState.unit) ? (
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            ) : (
+              <Users className="w-4 h-4 shrink-0 mt-0.5" />
+            )}
+            <div className="space-y-0.5">
+              {formState.status === 'draft' ? (
+                <p className="font-semibold">
+                  Status masih Draft — ujian belum akan muncul di akun peserta sampai diubah ke Terjadwal atau Berlangsung.
+                </p>
+              ) : (
+                <p className="font-semibold">
+                  {participants.length > 0
+                    ? `Jadwal ini cocok untuk ${matchingModalParticipants.length} peserta aktif di unit ${formState.unit}${parsedTargetClasses.length ? ` (kelas: ${parsedTargetClasses.join(', ')})` : ' (Semua Kelas & Guru)'}.`
+                    : `Jadwal akan tampil untuk peserta unit ${formState.unit}${parsedTargetClasses.length ? ` (kelas: ${parsedTargetClasses.join(', ')})` : ' (Semua Kelas & Guru)'}.`}
+                </p>
+              )}
+              {formState.bank_id && bankMap.get(formState.bank_id)?.unit !== formState.unit && (
+                <p>
+                  Perhatian: Unit jadwal ({formState.unit}) berbeda dengan unit Bank Soal ({bankMap.get(formState.bank_id)?.unit}). Pastikan unit sesuai dengan unit akun peserta.
+                </p>
+              )}
+              {participants.length > 0 && matchingModalParticipants.length === 0 && (
+                <p>
+                  Belum ada peserta aktif yang cocok dengan kombinasi unit &amp; target kelas ini. Kosongkan &quot;Target Kelas Peserta&quot; agar tampil untuk semua siswa dan guru di unit {formState.unit}.
+                </p>
+              )}
             </div>
           </div>
 

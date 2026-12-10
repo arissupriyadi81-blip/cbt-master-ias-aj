@@ -574,3 +574,70 @@ export function getEffectiveKkm(
   }
   return bank?.kkm ?? 75;
 }
+
+const TARGET_CLASS_WILDCARDS = new Set([
+  'semua',
+  'semua kelas',
+  'semua peserta',
+  'all',
+  'umum',
+  '*',
+  '-',
+]);
+
+function normalizeClassToken(value: string | null | undefined): string {
+  return String(value ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .replace(/^kelas\s+/, '');
+}
+
+/**
+ * Checks whether a schedule's target_classes filter matches a given participant.
+ * Empty lists and wildcard tokens ("Umum", "Semua", etc.) match all participants.
+ */
+export function matchesTargetClasses(
+  targetClasses: string[] | null | undefined,
+  participantClassName: string | null | undefined,
+  participantCategory: string | null | undefined = 'Siswa',
+): boolean {
+  const cleanedItems = (Array.isArray(targetClasses) ? targetClasses : [])
+    .map((item) => String(item ?? '').trim().toLowerCase().replace(/\s+/g, ' '))
+    .filter(Boolean);
+
+  if (cleanedItems.length === 0) return true;
+
+  const normParticipantClass = normalizeClassToken(participantClassName);
+  const normCategory = String(participantCategory ?? 'Siswa').trim().toLowerCase();
+
+  for (const rawItem of cleanedItems) {
+    if (TARGET_CLASS_WILDCARDS.has(rawItem)) {
+      return true;
+    }
+    if (normCategory === 'guru' && rawItem === 'guru') {
+      return true;
+    }
+    const normItem = normalizeClassToken(rawItem);
+    if (normParticipantClass !== '' && normItem === normParticipantClass) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+export function matchesScheduleForParticipant(
+  schedule: Pick<ExamSchedule, 'unit' | 'target_classes'>,
+  participant: Pick<Participant, 'unit' | 'class_name' | 'category'>,
+): boolean {
+  if (normalizeTextAnswer(schedule.unit) !== normalizeTextAnswer(participant.unit)) {
+    return false;
+  }
+  return matchesTargetClasses(
+    schedule.target_classes,
+    participant.class_name,
+    participant.category,
+  );
+}
+

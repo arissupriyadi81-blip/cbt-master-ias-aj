@@ -9,6 +9,7 @@ import {
   LogOut,
   Moon,
   Play,
+  RefreshCw,
   Sun,
 } from 'lucide-react';
 import { Modal } from '../../components/common/Modal';
@@ -206,12 +207,33 @@ export function StudentDashboardPage() {
 
               {/* Available Exams */}
               <section className="space-y-3">
-                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  Jadwal Ujian Tersedia
-                </h2>
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    Jadwal Ujian Tersedia
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={fetchDashboard}
+                    disabled={loading}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+                    <span>Muat Ulang</span>
+                  </button>
+                </div>
                 {availableExams.length === 0 ? (
-                  <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center text-xs text-slate-500">
-                    Tidak ada jadwal ujian yang tersedia saat ini untuk kelas Anda.
+                  <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center text-xs text-slate-500 space-y-1.5">
+                    <p className="font-medium text-slate-700 dark:text-slate-300">
+                      Belum ada jadwal ujian aktif untuk Unit {data.participant.unit}
+                      {data.participant.class_name
+                        ? ` · Kelas ${data.participant.class_name}`
+                        : ` (${data.participant.category})`}
+                      .
+                    </p>
+                    <p>
+                      Pastikan jadwal ujian berstatus Terjadwal atau Berlangsung pada unit yang sama,
+                      lalu klik Muat Ulang.
+                    </p>
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

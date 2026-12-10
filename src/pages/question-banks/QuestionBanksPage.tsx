@@ -541,10 +541,10 @@ export function QuestionBanksPage() {
               />
             </div>
             <div>
-              <label className="block text-xs font-medium mb-1">Kelas</label>
+              <label className="block text-xs font-medium mb-1">Kelas (Opsional)</label>
               <input
                 type="text"
-                required
+                placeholder="Contoh: 6A atau kosongkan (Umum)"
                 value={formState.class_name}
                 onChange={(e) => setFormState({ ...formState, class_name: e.target.value })}
                 className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"

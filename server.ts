@@ -17,6 +17,7 @@ import type {
   StoredQuestion,
   UserRole,
 } from './server/store.ts';
+import { matchesScheduleForParticipant } from './src/utils/examLogic.ts';
 
 dotenv.config();
 
@@ -2303,10 +2304,8 @@ async function startServer() {
       const availableSchedules = db.exam_schedules
         .filter(
           (s) =>
-            s.unit === participant.unit &&
             ['terjadwal', 'berlangsung', 'selesai'].includes(s.status) &&
-            (s.target_classes.length === 0 ||
-              (participant.class_name !== '' && s.target_classes.includes(participant.class_name))),
+            matchesScheduleForParticipant(s, participant),
         )
         .map((s) => {
           const bank = db.question_banks.find((b) => b.id === s.bank_id);
@@ -2359,8 +2358,12 @@ async function startServer() {
         res.status(404).json({ error: 'Jadwal ujian tidak ditemukan.' });
         return;
       }
-      if (schedule.unit !== participant.unit) {
+      if (schedule.unit.trim().toLowerCase() !== participant.unit.trim().toLowerCase()) {
         res.status(403).json({ error: 'Ujian ini tidak ditujukan untuk unit Anda.' });
+        return;
+      }
+      if (!matchesScheduleForParticipant(schedule, participant)) {
+        res.status(403).json({ error: 'Jadwal ujian ini tidak ditujukan untuk kelas Anda.' });
         return;
       }
       if (schedule.status === 'selesai' || schedule.status === 'arsip' || schedule.status === 'draft') {

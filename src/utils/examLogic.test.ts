@@ -8,6 +8,8 @@ import {
   validateBackupPayload,
   seededShuffle,
   isAnswerProvided,
+  matchesScheduleForParticipant,
+  matchesTargetClasses,
 } from './examLogic';
 import type { ExamResult, Question } from '../types';
 
@@ -197,3 +199,31 @@ test('gradeQuestion grades HTML rich-text uraian answers and isAnswerProvided ig
   assert.equal(isAnswerProvided({ o1: 'Jakarta' }), true);
   assert.equal(isAnswerProvided('<p>Jawaban</p>'), true);
 });
+
+test('matchesScheduleForParticipant matches unit, wildcards, guru, and case/prefix-normalized classes', () => {
+  const openSd = { unit: 'SD' as const, target_classes: [] };
+  assert.equal(
+    matchesScheduleForParticipant(openSd, { unit: 'SD', class_name: '6A', category: 'Siswa' }),
+    true,
+  );
+  assert.equal(
+    matchesScheduleForParticipant(openSd, { unit: 'SD', class_name: '', category: 'Guru' }),
+    true,
+  );
+  assert.equal(
+    matchesScheduleForParticipant(openSd, { unit: 'SMP', class_name: '7A', category: 'Siswa' }),
+    false,
+  );
+
+  // Wildcard bank classes ("Umum", "Semua", "-") should not hide exams from Siswa or Guru
+  assert.equal(matchesTargetClasses(['Umum'], '6A', 'Siswa'), true);
+  assert.equal(matchesTargetClasses(['Semua Kelas'], '', 'Guru'), true);
+
+  // Case-insensitive, whitespace-trimmed, and optional "Kelas " prefix matching
+  assert.equal(matchesTargetClasses(['kelas 6a', '6B'], ' 6A ', 'Siswa'), true);
+  assert.equal(matchesTargetClasses(['6A'], 'Kelas 6A', 'Siswa'), true);
+  assert.equal(matchesTargetClasses(['6A'], '6B', 'Siswa'), false);
+  assert.equal(matchesTargetClasses(['6A'], '', 'Guru'), false);
+  assert.equal(matchesTargetClasses(['Guru'], '', 'Guru'), true);
+});
+

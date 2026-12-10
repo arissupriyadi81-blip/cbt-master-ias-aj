@@ -886,6 +886,54 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
+CREATE OR REPLACE FUNCTION public.app_matches_target_classes(
+  p_target_classes JSONB,
+  p_class_name TEXT,
+  p_category TEXT DEFAULT 'Siswa'
+)
+RETURNS BOOLEAN AS $$
+DECLARE
+  v_norm_class TEXT;
+  v_norm_cat TEXT;
+  v_item TEXT;
+  v_norm_item TEXT;
+BEGIN
+  IF p_target_classes IS NULL OR jsonb_typeof(p_target_classes) <> 'array' OR jsonb_array_length(p_target_classes) = 0 THEN
+    RETURN TRUE;
+  END IF;
+
+  v_norm_class := regexp_replace(LOWER(TRIM(COALESCE(p_class_name, ''))), '^kelas\s+', '');
+  v_norm_class := regexp_replace(v_norm_class, '\s+', ' ', 'g');
+  v_norm_cat := LOWER(TRIM(COALESCE(p_category, 'Siswa')));
+
+  FOR v_item IN SELECT value FROM jsonb_array_elements_text(p_target_classes) LOOP
+    v_norm_item := LOWER(TRIM(COALESCE(v_item, '')));
+    v_norm_item := regexp_replace(v_norm_item, '\s+', ' ', 'g');
+    IF v_norm_item = '' THEN
+      CONTINUE;
+    END IF;
+    IF v_norm_item IN ('semua', 'semua kelas', 'semua peserta', 'all', 'umum', '*', '-') THEN
+      RETURN TRUE;
+    END IF;
+    IF v_norm_cat = 'guru' AND v_norm_item = 'guru' THEN
+      RETURN TRUE;
+    END IF;
+    v_norm_item := regexp_replace(v_norm_item, '^kelas\s+', '');
+    IF v_norm_class <> '' AND v_norm_item = v_norm_class THEN
+      RETURN TRUE;
+    END IF;
+  END LOOP;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM jsonb_array_elements_text(p_target_classes) t WHERE TRIM(COALESCE(t, '')) <> ''
+  ) THEN
+    RETURN TRUE;
+  END IF;
+
+  RETURN FALSE;
+END;
+$$ LANGUAGE plpgsql IMMUTABLE SET search_path = public;
+
 CREATE OR REPLACE FUNCTION public.app_public_school_profile()
 RETURNS JSONB AS $$
 DECLARE
@@ -2597,9 +2645,9 @@ BEGIN
           ) ELSE NULL END
         ) ORDER BY s.exam_date DESC, s.start_time DESC)
         FROM public.exam_schedules s
-        WHERE s.unit = v_part.unit
+        WHERE LOWER(TRIM(s.unit)) = LOWER(TRIM(v_part.unit))
           AND s.status IN ('terjadwal', 'berlangsung', 'selesai')
-          AND (jsonb_array_length(s.target_classes) = 0 OR (v_part.class_name <> '' AND s.target_classes ? v_part.class_name))
+          AND public.app_matches_target_classes(s.target_classes, v_part.class_name, v_part.category)
       ), '[]'::jsonb)
     );
 
@@ -2609,7 +2657,8 @@ BEGIN
     v_id := (p_payload->>'scheduleId')::uuid;
     SELECT * INTO v_sch FROM public.exam_schedules WHERE id = v_id;
     IF NOT FOUND THEN RAISE EXCEPTION '404:Jadwal ujian tidak ditemukan.'; END IF;
-    IF v_sch.unit <> v_part.unit THEN RAISE EXCEPTION '403:Ujian ini tidak ditujukan untuk unit Anda.'; END IF;
+    IF LOWER(TRIM(v_sch.unit)) <> LOWER(TRIM(v_part.unit)) THEN RAISE EXCEPTION '403:Ujian ini tidak ditujukan untuk unit Anda.'; END IF;
+    IF NOT public.app_matches_target_classes(v_sch.target_classes, v_part.class_name, v_part.category) THEN RAISE EXCEPTION '403:Jadwal ujian ini tidak ditujukan untuk kelas Anda.'; END IF;
     IF v_sch.status IN ('selesai', 'arsip', 'draft') THEN RAISE EXCEPTION '400:Ujian belum dimulai atau telah berakhir.'; END IF;
 
     IF EXISTS (SELECT 1 FROM public.exam_sessions WHERE schedule_id = v_id AND participant_id = v_part.id AND status = 'diblokir') THEN
@@ -2790,6 +2839,7 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, extensions;
 REVOKE ALL ON FUNCTION public.app_grade_question(UUID, JSONB) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.app_finalize_session(UUID, TEXT) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.app_refresh_auto_tokens() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.app_matches_target_classes(JSONB, TEXT, TEXT) FROM PUBLIC, anon, authenticated;
 
 GRANT EXECUTE ON FUNCTION public.app_public_school_profile() TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.app_claim_status() TO anon, authenticated;
