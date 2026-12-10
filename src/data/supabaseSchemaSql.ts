@@ -2331,6 +2331,194 @@ BEGIN
       'school_profile', to_jsonb(v_sp)
     );
 
+  ELSIF p_action = 'admin_session_review' THEN
+    IF v_actor_role NOT IN ('administrator', 'operator') THEN RAISE EXCEPTION '403:Akses ditolak.'; END IF;
+    v_id := (p_payload->>'sessionId')::uuid;
+    SELECT * INTO v_sess FROM public.exam_sessions WHERE id = v_id;
+    IF NOT FOUND THEN RAISE EXCEPTION '404:Sesi ujian tidak ditemukan.'; END IF;
+    SELECT * INTO v_sch FROM public.exam_schedules WHERE id = v_sess.schedule_id;
+    IF NOT FOUND THEN RAISE EXCEPTION '404:Jadwal ujian tidak ditemukan.'; END IF;
+    SELECT * INTO v_src_bank FROM public.question_banks WHERE id = v_sch.bank_id;
+    IF NOT FOUND THEN RAISE EXCEPTION '404:Bank soal tidak ditemukan.'; END IF;
+    SELECT * INTO v_part FROM public.participants WHERE id = v_sess.participant_id;
+    IF NOT FOUND THEN RAISE EXCEPTION '404:Peserta tidak ditemukan.'; END IF;
+    IF v_actor_unit <> 'Semua Unit' AND LOWER(TRIM(v_part.unit)) <> LOWER(TRIM(v_actor_unit)) THEN
+      RAISE EXCEPTION '403:Akses ditolak untuk unit ini.';
+    END IF;
+
+    SELECT to_jsonb(r) INTO v_result FROM public.exam_results r WHERE r.session_id = v_sess.id LIMIT 1;
+
+    RETURN jsonb_build_object(
+      'session', to_jsonb(v_sess),
+      'result', v_result,
+      'participant', jsonb_build_object(
+        'id', v_part.id, 'full_name', v_part.full_name, 'participant_code', v_part.participant_code,
+        'unit', v_part.unit, 'class_name', v_part.class_name, 'category', v_part.category,
+        'username', v_part.username, 'is_active', v_part.is_active,
+        'has_password', EXISTS(SELECT 1 FROM public.app_credentials c WHERE c.account_id = v_part.id),
+        'created_at', v_part.created_at, 'updated_at', v_part.updated_at
+      ),
+      'schedule', to_jsonb(v_sch) || jsonb_build_object(
+        'exam_date', v_sch.exam_date::text,
+        'start_time', to_char(v_sch.start_time, 'HH24:MI'),
+        'end_time', to_char(v_sch.end_time, 'HH24:MI')
+      ),
+      'bank', to_jsonb(v_src_bank),
+      'can_show_explanation', TRUE,
+      'items', COALESCE((
+        SELECT jsonb_agg(
+          jsonb_build_object(
+            'question_id', q_ord.id,
+            'number', q_ord.q_num,
+            'question_type', q_ord.question_type,
+            'prompt', q_ord.prompt,
+            'media_url', q_ord.media_url,
+            'weight', q_ord.weight,
+            'options', COALESCE((
+              SELECT jsonb_agg(
+                jsonb_build_object(
+                  'id', ord_opt.id,
+                  'label', CASE
+                    WHEN q_ord.question_type IN ('pilihan_ganda', 'pilihan_ganda_kompleks')
+                      THEN chr(64 + ord_opt.rn::int)
+                    ELSE ord_opt.label
+                  END,
+                  'option_text', ord_opt.option_text,
+                  'match_target', ord_opt.match_target,
+                  'is_correct', ord_opt.is_correct
+                )
+                ORDER BY ord_opt.rn ASC
+              )
+              FROM (
+                SELECT
+                  o.id, o.label, o.option_text, o.match_target, o.is_correct,
+                  ROW_NUMBER() OVER (
+                    ORDER BY CASE
+                      WHEN v_sch.shuffle_options AND q_ord.question_type <> 'benar_salah'
+                        THEN md5(v_sess.id::text || ':' || q_ord.id::text || ':' || o.id::text)
+                      ELSE lpad(o.order_index::text, 6, '0')
+                    END ASC
+                  ) AS rn
+                FROM public.question_options o WHERE o.question_id = q_ord.id
+              ) ord_opt
+            ), '[]'::jsonb),
+            'answer_value', q_ord.answer_value,
+            'is_flagged', q_ord.is_flagged,
+            'is_correct', q_ord.is_correct,
+            'points_earned', q_ord.points_earned,
+            'correct_answer', q_ord.correct_answer_text,
+            'explanation', q_ord.explanation
+          )
+          ORDER BY q_ord.q_num ASC
+        )
+        FROM (
+          SELECT
+            q.id, q.question_type, q.prompt, q.media_url, q.weight, q.explanation,
+            CASE
+              WHEN q.correct_answer IS NULL OR jsonb_typeof(q.correct_answer) = 'null' THEN NULL
+              WHEN jsonb_typeof(q.correct_answer) = 'string' THEN q.correct_answer #>> '{}'
+              ELSE q.correct_answer::text
+            END AS correct_answer_text,
+            a.answer_value,
+            COALESCE(a.is_flagged, FALSE) AS is_flagged,
+            CASE
+              WHEN a.id IS NOT NULL THEN a.is_correct
+              WHEN q.question_type = 'uraian' THEN NULL
+              ELSE FALSE
+            END AS is_correct,
+            COALESCE(a.points_earned, 0) AS points_earned,
+            ROW_NUMBER() OVER (ORDER BY COALESCE(ord.pos, 999999) ASC, q.order_index ASC) AS q_num
+          FROM public.questions q
+          LEFT JOIN jsonb_array_elements_text(COALESCE(v_sess.question_order, '[]'::jsonb)) WITH ORDINALITY AS ord(qid, pos)
+            ON ord.qid = q.id::text
+          LEFT JOIN public.exam_answers a
+            ON a.session_id = v_sess.id AND a.question_id = q.id
+          WHERE q.bank_id = v_sch.bank_id
+        ) q_ord
+      ), '[]'::jsonb)
+    );
+
+  ELSIF p_action = 'admin_schedule_item_analysis' THEN
+    IF v_actor_role NOT IN ('administrator', 'operator') THEN RAISE EXCEPTION '403:Akses ditolak.'; END IF;
+    v_id := (p_payload->>'scheduleId')::uuid;
+    SELECT * INTO v_sch FROM public.exam_schedules WHERE id = v_id;
+    IF NOT FOUND THEN RAISE EXCEPTION '404:Jadwal ujian tidak ditemukan.'; END IF;
+    IF v_actor_unit <> 'Semua Unit' AND LOWER(TRIM(v_sch.unit)) <> LOWER(TRIM(v_actor_unit)) THEN
+      RAISE EXCEPTION '403:Akses ditolak untuk unit ini.';
+    END IF;
+    SELECT * INTO v_src_bank FROM public.question_banks WHERE id = v_sch.bank_id;
+    IF NOT FOUND THEN RAISE EXCEPTION '404:Bank soal tidak ditemukan.'; END IF;
+
+    RETURN jsonb_build_object(
+      'schedule', to_jsonb(v_sch) || jsonb_build_object(
+        'exam_date', v_sch.exam_date::text,
+        'start_time', to_char(v_sch.start_time, 'HH24:MI'),
+        'end_time', to_char(v_sch.end_time, 'HH24:MI')
+      ),
+      'bank', to_jsonb(v_src_bank),
+      'total_participants', (
+        SELECT COUNT(*) FROM public.exam_results r WHERE r.schedule_id = v_sch.id
+      ),
+      'items', COALESCE((
+        SELECT jsonb_agg(
+          jsonb_build_object(
+            'question_id', st.question_id,
+            'number', st.q_num,
+            'question_type', st.question_type,
+            'prompt', st.prompt,
+            'weight', st.weight,
+            'attempts', st.attempts,
+            'answered_count', st.answered_count,
+            'unanswered_count', st.unanswered_count,
+            'correct_count', st.correct_count,
+            'incorrect_count', st.incorrect_count,
+            'manual_count', st.manual_count,
+            'avg_points', st.avg_points,
+            'correct_rate', st.correct_rate
+          )
+          ORDER BY st.q_num ASC
+        )
+        FROM (
+          SELECT
+            q.id AS question_id,
+            ROW_NUMBER() OVER (ORDER BY q.order_index ASC, q.created_at ASC) AS q_num,
+            q.question_type,
+            q.prompt,
+            q.weight,
+            COUNT(r.id)::int AS attempts,
+            COUNT(r.id) FILTER (
+              WHERE a.answer_value IS NOT NULL
+                AND jsonb_typeof(a.answer_value) <> 'null'
+                AND a.answer_value::text <> '""'
+                AND (
+                  jsonb_typeof(a.answer_value) <> 'string'
+                  OR NULLIF(TRIM(regexp_replace(a.answer_value #>> '{}', '<[^>]+>', '', 'g')), '') IS NOT NULL
+                )
+            )::int AS answered_count,
+            COUNT(r.id) FILTER (
+              WHERE a.id IS NULL
+                OR a.answer_value IS NULL
+                OR jsonb_typeof(a.answer_value) = 'null'
+                OR a.answer_value::text = '""'
+                OR (
+                  jsonb_typeof(a.answer_value) = 'string'
+                  AND NULLIF(TRIM(regexp_replace(a.answer_value #>> '{}', '<[^>]+>', '', 'g')), '') IS NULL
+                )
+            )::int AS unanswered_count,
+            COUNT(r.id) FILTER (WHERE a.is_correct = TRUE)::int AS correct_count,
+            COUNT(r.id) FILTER (WHERE a.is_correct = FALSE)::int AS incorrect_count,
+            COUNT(r.id) FILTER (WHERE q.question_type = 'uraian' AND a.is_correct IS NULL)::int AS manual_count,
+            CASE WHEN COUNT(r.id) > 0 THEN ROUND(AVG(COALESCE(a.points_earned, 0)), 2) ELSE 0 END AS avg_points,
+            CASE WHEN COUNT(r.id) > 0 THEN ROUND((COUNT(r.id) FILTER (WHERE a.is_correct = TRUE)::numeric / COUNT(r.id)::numeric) * 100, 1) ELSE 0 END AS correct_rate
+          FROM public.questions q
+          LEFT JOIN public.exam_results r ON r.schedule_id = v_sch.id
+          LEFT JOIN public.exam_answers a ON a.session_id = r.session_id AND a.question_id = q.id
+          WHERE q.bank_id = v_sch.bank_id
+          GROUP BY q.id, q.question_type, q.prompt, q.weight, q.order_index, q.created_at
+        ) st
+      ), '[]'::jsonb)
+    );
+
   ELSIF p_action = 'list_backup_logs' THEN
     IF v_actor_role <> 'administrator' THEN RAISE EXCEPTION '403:Hanya Administrator yang dapat mengakses backup.'; END IF;
     RETURN jsonb_build_object(
@@ -2732,12 +2920,33 @@ BEGIN
               FROM public.question_options o WHERE o.question_id = q.id AND COALESCE(o.match_target, '') <> ''
             ) ELSE NULL END,
             'options', COALESCE((
-              SELECT jsonb_agg(jsonb_build_object('id', o.id, 'label', o.label, 'option_text', o.option_text)
-                ORDER BY CASE WHEN v_sch.shuffle_options AND q.question_type <> 'benar_salah'
-                  THEN md5(v_sess.id::text || ':' || q.id::text || ':' || o.id::text)
-                  ELSE lpad(o.order_index::text, 6, '0') END
+              SELECT jsonb_agg(
+                jsonb_build_object(
+                  'id', ord_opt.id,
+                  'label', CASE
+                    WHEN q.question_type IN ('pilihan_ganda', 'pilihan_ganda_kompleks')
+                      THEN chr(64 + ord_opt.rn::int)
+                    ELSE ord_opt.label
+                  END,
+                  'option_text', ord_opt.option_text
+                )
+                ORDER BY ord_opt.rn ASC
               )
-              FROM public.question_options o WHERE o.question_id = q.id
+              FROM (
+                SELECT
+                  o.id,
+                  o.label,
+                  o.option_text,
+                  ROW_NUMBER() OVER (
+                    ORDER BY CASE
+                      WHEN v_sch.shuffle_options AND q.question_type <> 'benar_salah'
+                        THEN md5(v_sess.id::text || ':' || q.id::text || ':' || o.id::text)
+                      ELSE lpad(o.order_index::text, 6, '0')
+                    END ASC
+                  ) AS rn
+                FROM public.question_options o
+                WHERE o.question_id = q.id
+              ) ord_opt
             ), '[]'::jsonb)
           )
           ORDER BY ord.pos ASC
@@ -2749,7 +2958,7 @@ BEGIN
         SELECT jsonb_agg(jsonb_build_object('question_id', a.question_id, 'answer_value', a.answer_value, 'is_flagged', a.is_flagged))
         FROM public.exam_answers a WHERE a.session_id = v_sess.id
       ), '[]'::jsonb),
-      'result', CASE WHEN v_sess.status IN ('selesai', 'dihentikan_paksa') AND v_sch.show_results THEN (
+      'result', CASE WHEN v_sess.status IN ('selesai', 'dihentikan_paksa', 'diblokir') AND v_sch.show_results THEN (
         SELECT to_jsonb(r) FROM public.exam_results r WHERE r.session_id = v_sess.id LIMIT 1
       ) ELSE NULL END
     );
@@ -2808,10 +3017,18 @@ BEGIN
     WHERE id = v_id
     RETURNING * INTO v_sess;
 
+    IF v_blocked THEN
+      v_result := public.app_finalize_session(v_id, 'diblokir');
+    ELSE
+      v_result := NULL;
+    END IF;
+
     RETURN jsonb_build_object(
       'violation_count', v_sess.violation_count,
       'max_violations', v_max_vio,
-      'blocked', v_blocked
+      'blocked', v_blocked,
+      'show_results', COALESCE(v_sch.show_results, FALSE),
+      'result', CASE WHEN v_blocked AND COALESCE(v_sch.show_results, FALSE) THEN v_result ELSE NULL END
     );
 
   ELSIF p_action = 'student_submit_exam' THEN
@@ -2827,6 +3044,125 @@ BEGIN
       'ok', TRUE,
       'show_results', COALESCE(v_sch.show_results, FALSE),
       'result', CASE WHEN COALESCE(v_sch.show_results, FALSE) THEN v_result ELSE NULL END
+    );
+
+  ELSIF p_action = 'student_session_review' THEN
+    IF v_actor_role <> 'peserta' THEN RAISE EXCEPTION '403:Khusus peserta ujian.'; END IF;
+    v_id := (p_payload->>'sessionId')::uuid;
+    SELECT * INTO v_sess FROM public.exam_sessions WHERE id = v_id AND participant_id = v_part.id;
+    IF NOT FOUND THEN RAISE EXCEPTION '404:Sesi ujian tidak ditemukan.'; END IF;
+    IF v_sess.status NOT IN ('selesai', 'dihentikan_paksa', 'diblokir') THEN
+      RAISE EXCEPTION '403:Rekap dan analisis hasil hanya tersedia setelah ujian selesai.';
+    END IF;
+    SELECT * INTO v_sch FROM public.exam_schedules WHERE id = v_sess.schedule_id;
+    IF NOT FOUND THEN RAISE EXCEPTION '404:Jadwal ujian tidak ditemukan.'; END IF;
+    IF NOT COALESCE(v_sch.show_results, FALSE) THEN
+      RAISE EXCEPTION '403:Rekap hasil dan analisis tidak ditampilkan sesuai pengaturan ujian.';
+    END IF;
+    SELECT * INTO v_src_bank FROM public.question_banks WHERE id = v_sch.bank_id;
+    IF NOT FOUND THEN RAISE EXCEPTION '404:Bank soal tidak ditemukan.'; END IF;
+
+    SELECT to_jsonb(r) INTO v_result FROM public.exam_results r WHERE r.session_id = v_sess.id LIMIT 1;
+
+    RETURN jsonb_build_object(
+      'session', to_jsonb(v_sess),
+      'result', v_result,
+      'participant', jsonb_build_object(
+        'id', v_part.id, 'full_name', v_part.full_name, 'participant_code', v_part.participant_code,
+        'unit', v_part.unit, 'class_name', v_part.class_name, 'category', v_part.category,
+        'username', v_part.username, 'is_active', v_part.is_active,
+        'has_password', TRUE, 'created_at', v_part.created_at, 'updated_at', v_part.updated_at
+      ),
+      'schedule', to_jsonb(v_sch) || jsonb_build_object(
+        'exam_date', v_sch.exam_date::text,
+        'start_time', to_char(v_sch.start_time, 'HH24:MI'),
+        'end_time', to_char(v_sch.end_time, 'HH24:MI')
+      ),
+      'bank', to_jsonb(v_src_bank),
+      'can_show_explanation', COALESCE(v_sch.show_explanation, FALSE),
+      'items', COALESCE((
+        SELECT jsonb_agg(
+          jsonb_build_object(
+            'question_id', q_ord.id,
+            'number', q_ord.q_num,
+            'question_type', q_ord.question_type,
+            'prompt', q_ord.prompt,
+            'media_url', q_ord.media_url,
+            'weight', q_ord.weight,
+            'options', COALESCE((
+              SELECT jsonb_agg(
+                CASE WHEN COALESCE(v_sch.show_explanation, FALSE) THEN
+                  jsonb_build_object(
+                    'id', ord_opt.id,
+                    'label', CASE
+                      WHEN q_ord.question_type IN ('pilihan_ganda', 'pilihan_ganda_kompleks')
+                        THEN chr(64 + ord_opt.rn::int)
+                      ELSE ord_opt.label
+                    END,
+                    'option_text', ord_opt.option_text,
+                    'match_target', ord_opt.match_target,
+                    'is_correct', ord_opt.is_correct
+                  )
+                ELSE
+                  jsonb_build_object(
+                    'id', ord_opt.id,
+                    'label', CASE
+                      WHEN q_ord.question_type IN ('pilihan_ganda', 'pilihan_ganda_kompleks')
+                        THEN chr(64 + ord_opt.rn::int)
+                      ELSE ord_opt.label
+                    END,
+                    'option_text', ord_opt.option_text
+                  )
+                END
+                ORDER BY ord_opt.rn ASC
+              )
+              FROM (
+                SELECT
+                  o.id, o.label, o.option_text, o.match_target, o.is_correct,
+                  ROW_NUMBER() OVER (
+                    ORDER BY CASE
+                      WHEN v_sch.shuffle_options AND q_ord.question_type <> 'benar_salah'
+                        THEN md5(v_sess.id::text || ':' || q_ord.id::text || ':' || o.id::text)
+                      ELSE lpad(o.order_index::text, 6, '0')
+                    END ASC
+                  ) AS rn
+                FROM public.question_options o WHERE o.question_id = q_ord.id
+              ) ord_opt
+            ), '[]'::jsonb),
+            'answer_value', q_ord.answer_value,
+            'is_flagged', q_ord.is_flagged,
+            'is_correct', q_ord.is_correct,
+            'points_earned', q_ord.points_earned,
+            'correct_answer', CASE WHEN COALESCE(v_sch.show_explanation, FALSE) THEN q_ord.correct_answer_text ELSE NULL END,
+            'explanation', CASE WHEN COALESCE(v_sch.show_explanation, FALSE) THEN q_ord.explanation ELSE NULL END
+          )
+          ORDER BY q_ord.q_num ASC
+        )
+        FROM (
+          SELECT
+            q.id, q.question_type, q.prompt, q.media_url, q.weight, q.explanation,
+            CASE
+              WHEN q.correct_answer IS NULL OR jsonb_typeof(q.correct_answer) = 'null' THEN NULL
+              WHEN jsonb_typeof(q.correct_answer) = 'string' THEN q.correct_answer #>> '{}'
+              ELSE q.correct_answer::text
+            END AS correct_answer_text,
+            a.answer_value,
+            COALESCE(a.is_flagged, FALSE) AS is_flagged,
+            CASE
+              WHEN a.id IS NOT NULL THEN a.is_correct
+              WHEN q.question_type = 'uraian' THEN NULL
+              ELSE FALSE
+            END AS is_correct,
+            COALESCE(a.points_earned, 0) AS points_earned,
+            ROW_NUMBER() OVER (ORDER BY COALESCE(ord.pos, 999999) ASC, q.order_index ASC) AS q_num
+          FROM public.questions q
+          LEFT JOIN jsonb_array_elements_text(COALESCE(v_sess.question_order, '[]'::jsonb)) WITH ORDINALITY AS ord(qid, pos)
+            ON ord.qid = q.id::text
+          LEFT JOIN public.exam_answers a
+            ON a.session_id = v_sess.id AND a.question_id = q.id
+          WHERE q.bank_id = v_sch.bank_id
+        ) q_ord
+      ), '[]'::jsonb)
     );
 
   ELSE

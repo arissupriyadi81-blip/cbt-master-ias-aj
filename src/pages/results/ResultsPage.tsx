@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import * as XLSX from 'xlsx';
-import { Award, Download, Printer, TrendingDown, TrendingUp, Users } from 'lucide-react';
+import { Award, BarChart3, Download, Eye, Printer, TrendingDown, TrendingUp, Users } from 'lucide-react';
 import {
   Bar,
   BarChart,
@@ -12,17 +12,24 @@ import {
 } from 'recharts';
 import { StatCard } from '../../components/common/StatCard';
 import { DataTable, type TableColumn } from '../../components/common/DataTable';
+import { SessionReviewModal } from '../../components/results/SessionReviewModal';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { apiFetch } from '../../services/api';
 import { computeResultAnalytics } from '../../utils/examLogic';
+import { getDifficultyBadgeLabel, sortItemAnalysisByNumber } from '../../utils/examReview';
+import { stripRichTextToPlain } from '../../utils/richText';
 import {
   EDUCATION_UNITS,
+  QUESTION_TYPE_LABELS,
   type AcademicYear,
   type ExamSchedule,
+  type QuestionBank,
   type ResultRow,
+  type ScheduleQuestionAnalysis,
   type SchoolProfile,
   type Semester,
+  type SessionReviewData,
 } from '../../types';
 
 export function ResultsPage() {
@@ -45,6 +52,21 @@ export function ResultsPage() {
   const [scheduleFilter, setScheduleFilter] = useState('Semua');
   const [breakdownTab, setBreakdownTab] = useState<'unit' | 'kelas' | 'mapel'>('unit');
 
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const [reviewData, setReviewData] = useState<SessionReviewData | null>(null);
+  const [reviewLoading, setReviewLoading] = useState(false);
+  const [reviewError, setReviewError] = useState<string | null>(null);
+
+  const [analysisScheduleId, setAnalysisScheduleId] = useState('');
+  const [analysisData, setAnalysisData] = useState<{
+    schedule: ExamSchedule;
+    bank: QuestionBank;
+    total_participants: number;
+    items: ScheduleQuestionAnalysis[];
+  } | null>(null);
+  const [analysisLoading, setAnalysisLoading] = useState(false);
+  const [analysisError, setAnalysisError] = useState<string | null>(null);
+
   const fetchResults = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -61,6 +83,10 @@ export function ResultsPage() {
       setSemesters(res.semesters);
       setSchedules(res.schedules);
       setSchoolProfile(res.school_profile);
+      setAnalysisScheduleId((prev) => {
+        if (prev && res.schedules.some((s) => s.id === prev)) return prev;
+        return res.rows[0]?.schedule.id || res.schedules[0]?.id || '';
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Gagal memuat hasil ujian.');
     } finally {
@@ -71,6 +97,56 @@ export function ResultsPage() {
   useEffect(() => {
     fetchResults();
   }, [fetchResults]);
+
+  const fetchItemAnalysis = useCallback(async (scheduleId: string) => {
+    if (!scheduleId) {
+      setAnalysisData(null);
+      return;
+    }
+    setAnalysisLoading(true);
+    setAnalysisError(null);
+    try {
+      const res = await apiFetch<{
+        schedule: ExamSchedule;
+        bank: QuestionBank;
+        total_participants: number;
+        items: ScheduleQuestionAnalysis[];
+      }>(`/api/results/schedule/${scheduleId}/analysis`);
+      setAnalysisData({
+        ...res,
+        items: sortItemAnalysisByNumber(res.items),
+      });
+    } catch (err) {
+      setAnalysisError(
+        err instanceof Error ? err.message : 'Gagal memuat analisis butir soal.',
+      );
+    } finally {
+      setAnalysisLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (analysisScheduleId) {
+      fetchItemAnalysis(analysisScheduleId);
+    }
+  }, [analysisScheduleId, fetchItemAnalysis]);
+
+  const handleOpenSessionReview = async (sessionId: string) => {
+    setReviewOpen(true);
+    setReviewLoading(true);
+    setReviewError(null);
+    setReviewData(null);
+    try {
+      const res = await apiFetch<SessionReviewData>(`/api/results/${sessionId}/review`);
+      setReviewData(res);
+    } catch (err) {
+      setReviewError(
+        err instanceof Error ? err.message : 'Gagal memuat rekap jawaban peserta.',
+      );
+    } finally {
+      setReviewLoading(false);
+    }
+  };
 
   const availableClasses = useMemo(() => {
     const classes = new Set<string>();
@@ -228,7 +304,48 @@ export function ResultsPage() {
         </div>
       ),
     },
+    {
+      key: 'actions',
+      header: 'Aksi',
+      align: 'right',
+      render: (r) => (
+        <button
+          type="button"
+          onClick={() => handleOpenSessionReview(r.result.session_id)}
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-emerald-600 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 transition-colors"
+        >
+          <Eye className="w-3.5 h-3.5" />
+          <span>Rekap</span>
+        </button>
+      ),
+    },
   ];
+
+  const handleExportItemAnalysis = () => {
+    if (!analysisData || analysisData.items.length === 0) return;
+    const sheetRows = analysisData.items.map((item) => ({
+      No_Soal: item.number,
+      Tipe_Soal: QUESTION_TYPE_LABELS[item.question_type],
+      Pertanyaan: stripRichTextToPlain(item.prompt),
+      Bobot: item.weight,
+      Peserta: item.attempts,
+      Terjawab: item.answered_count,
+      Kosong: item.unanswered_count,
+      Benar: item.correct_count,
+      Salah: item.incorrect_count,
+      Esai_Manual: item.manual_count,
+      Rata_Rata_Poin: item.avg_points,
+      Tingkat_Benar_Persen: item.correct_rate,
+      Kategori_Kesukaran: getDifficultyBadgeLabel(item.correct_rate).label,
+    }));
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(sheetRows), 'Analisis Butir Soal');
+    XLSX.writeFile(
+      wb,
+      `Analisis_Butir_Soal_${analysisData.schedule.name.replace(/\s+/g, '_')}.xlsx`,
+    );
+    showToast('Analisis butir soal berhasil diekspor', 'success');
+  };
 
   return (
     <div className="space-y-6">
@@ -486,6 +603,153 @@ export function ResultsPage() {
             </select>
           </>
         }
+      />
+
+      {/* Per-Schedule Question Item Analysis */}
+      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+              <BarChart3 className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+              <span>Analisis Butir Soal per Jadwal Ujian</span>
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Pantau persentase jawaban benar, rata-rata skor poin, dan tingkat kesukaran tiap soal.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 no-print">
+            <select
+              aria-label="Pilih Jadwal untuk Analisis Butir Soal"
+              value={analysisScheduleId}
+              onChange={(e) => setAnalysisScheduleId(e.target.value)}
+              className="px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+            >
+              <option value="">Pilih jadwal ujian...</option>
+              {schedules.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name} ({s.unit})
+                </option>
+              ))}
+            </select>
+            {analysisData && analysisData.items.length > 0 && (
+              <button
+                type="button"
+                onClick={handleExportItemAnalysis}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Export Analisis</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {analysisLoading ? (
+          <div className="py-10 text-center text-xs text-slate-500">
+            Menghitung statistik butir soal...
+          </div>
+        ) : analysisError ? (
+          <div className="p-4 rounded-lg border border-red-200 dark:border-red-900 text-xs text-red-600 dark:text-red-400">
+            {analysisError}
+          </div>
+        ) : !analysisData ? (
+          <p className="py-8 text-center text-xs text-slate-500">
+            Pilih jadwal ujian untuk melihat rekap analisis butir soal.
+          </p>
+        ) : (
+          <>
+            <div className="flex flex-wrap items-center gap-4 text-xs text-slate-600 dark:text-slate-400 pb-2 border-b border-slate-200 dark:border-slate-800 tabular-nums">
+              <span>
+                Mata Pelajaran: <strong className="text-slate-900 dark:text-slate-100">{analysisData.bank.subject}</strong>
+              </span>
+              <span>
+                Total Butir Soal: <strong className="text-slate-900 dark:text-slate-100">{analysisData.items.length}</strong>
+              </span>
+              <span>
+                Peserta Dinilai: <strong className="text-slate-900 dark:text-slate-100">{analysisData.total_participants}</strong>
+              </span>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
+                    <th className="py-2.5 px-2 font-semibold w-12">No</th>
+                    <th className="py-2.5 px-2 font-semibold">Ringkasan Soal</th>
+                    <th className="py-2.5 px-2 font-semibold text-right">Terjawab</th>
+                    <th className="py-2.5 px-2 font-semibold text-right">Benar</th>
+                    <th className="py-2.5 px-2 font-semibold text-right">Salah</th>
+                    <th className="py-2.5 px-2 font-semibold text-right">Rata-rata Poin</th>
+                    <th className="py-2.5 px-2 font-semibold text-right">Daya Serap</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800 tabular-nums">
+                  {analysisData.items.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-6 text-center text-slate-500">
+                        Belum ada butir soal pada bank soal jadwal ini.
+                      </td>
+                    </tr>
+                  ) : (
+                    analysisData.items.map((item) => {
+                      const diff = getDifficultyBadgeLabel(item.correct_rate);
+                      const diffClass =
+                        diff.tone === 'emerald'
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : diff.tone === 'amber'
+                            ? 'text-amber-700 dark:text-amber-400'
+                            : 'text-red-600 dark:text-red-400';
+
+                      return (
+                        <tr key={item.question_id}>
+                          <td className="py-2.5 px-2 font-bold text-slate-700 dark:text-slate-300 align-top">
+                            #{item.number}
+                          </td>
+                          <td className="py-2.5 px-2 max-w-md">
+                            <p className="text-slate-900 dark:text-slate-100 line-clamp-2">
+                              {stripRichTextToPlain(item.prompt) || '(Soal tanpa teks)'}
+                            </p>
+                            <p className="text-[11px] text-slate-500 mt-0.5">
+                              {QUESTION_TYPE_LABELS[item.question_type]} · Bobot {item.weight}
+                            </p>
+                          </td>
+                          <td className="py-2.5 px-2 text-right">
+                            {item.answered_count}/{item.attempts}
+                          </td>
+                          <td className="py-2.5 px-2 text-right font-semibold text-emerald-700 dark:text-emerald-400">
+                            {item.correct_count}
+                          </td>
+                          <td className="py-2.5 px-2 text-right text-red-600 dark:text-red-400">
+                            {item.incorrect_count}
+                            {item.manual_count > 0 ? ` (+${item.manual_count} esai)` : ''}
+                          </td>
+                          <td className="py-2.5 px-2 text-right font-medium">
+                            {item.avg_points} / {item.weight}
+                          </td>
+                          <td className="py-2.5 px-2 text-right">
+                            <span className={`font-semibold ${diffClass}`}>
+                              {item.correct_rate}% ({diff.label})
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
+      </section>
+
+      <SessionReviewModal
+        open={reviewOpen}
+        onClose={() => setReviewOpen(false)}
+        review={reviewData}
+        loading={reviewLoading}
+        error={reviewError}
+        mode="admin"
       />
     </div>
   );

@@ -29,6 +29,15 @@ export type QuestionType =
   | 'isian_singkat'
   | 'uraian';
 
+export const QUESTION_TYPE_LABELS: Record<QuestionType, string> = {
+  pilihan_ganda: 'Pilihan Ganda',
+  pilihan_ganda_kompleks: 'Pilihan Ganda Kompleks',
+  benar_salah: 'Benar / Salah',
+  menjodohkan: 'Menjodohkan',
+  isian_singkat: 'Isian Singkat',
+  uraian: 'Uraian',
+};
+
 export type DifficultyLevel = 'mudah' | 'sedang' | 'sulit';
 
 export type ExamScheduleStatus = 'draft' | 'terjadwal' | 'berlangsung' | 'selesai' | 'arsip';
@@ -301,3 +310,54 @@ export interface ResultRow {
   schedule: ExamSchedule;
   bank: QuestionBank;
 }
+
+export interface SessionReviewOption {
+  id: string;
+  label: string;
+  option_text: string;
+  match_target?: string;
+  is_correct?: boolean;
+}
+
+export interface SessionReviewItem {
+  question_id: string;
+  number: number;
+  question_type: QuestionType;
+  prompt: string;
+  media_url?: string;
+  weight: number;
+  options: SessionReviewOption[];
+  answer_value: string | string[] | Record<string, string> | null;
+  is_flagged: boolean;
+  is_correct: boolean | null;
+  points_earned: number;
+  correct_answer?: string | string[] | Record<string, string> | null;
+  explanation?: string;
+}
+
+export interface SessionReviewData {
+  session: ExamSession;
+  result: ExamResult | null;
+  participant: Participant;
+  schedule: ExamSchedule;
+  bank: QuestionBank;
+  can_show_explanation: boolean;
+  items: SessionReviewItem[];
+}
+
+export interface ScheduleQuestionAnalysis {
+  question_id: string;
+  number: number;
+  question_type: QuestionType;
+  prompt: string;
+  weight: number;
+  attempts: number;
+  answered_count: number;
+  correct_count: number;
+  incorrect_count: number;
+  manual_count: number;
+  unanswered_count: number;
+  avg_points: number;
+  correct_rate: number;
+}
+

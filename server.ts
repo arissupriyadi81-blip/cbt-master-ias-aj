@@ -17,7 +17,11 @@ import type {
   StoredQuestion,
   UserRole,
 } from './server/store.ts';
-import { matchesScheduleForParticipant } from './src/utils/examLogic.ts';
+import {
+  isAnswerProvided,
+  matchesScheduleForParticipant,
+  relabelShuffledOptions,
+} from './src/utils/examLogic.ts';
 
 dotenv.config();
 
@@ -229,7 +233,7 @@ function gradeQuestionServer(
 function finalizeSessionServer(
   db: StoredDatabase,
   sessionId: string,
-  targetStatus: 'selesai' | 'dihentikan_paksa',
+  targetStatus: 'selesai' | 'dihentikan_paksa' | 'diblokir',
 ) {
   const session = db.exam_sessions.find((s) => s.id === sessionId);
   if (!session) return null;
@@ -344,6 +348,85 @@ function seededShuffleIds(ids: string[], seed: string): string[] {
     copy[j] = tmp;
   }
   return copy;
+}
+
+function buildSessionReviewServer(
+  db: StoredDatabase,
+  session: StoredDatabase['exam_sessions'][number],
+  schedule: StoredDatabase['exam_schedules'][number],
+  bank: StoredDatabase['question_banks'][number],
+  participant: StoredDatabase['participants'][number],
+  includeExplanation: boolean,
+) {
+  const bankQuestions = db.questions.filter((q) => q.bank_id === schedule.bank_id);
+  const qMap = new Map(bankQuestions.map((q) => [q.id, q]));
+  const orderedIds =
+    Array.isArray(session.question_order) && session.question_order.length > 0
+      ? session.question_order
+      : [...bankQuestions].sort((a, b) => a.order_index - b.order_index).map((q) => q.id);
+  const answerMap = new Map(
+    db.exam_answers.filter((a) => a.session_id === session.id).map((a) => [a.question_id, a]),
+  );
+
+  const items = orderedIds
+    .map((id) => qMap.get(id))
+    .filter((q): q is StoredQuestion => Boolean(q))
+    .map((q, idx) => {
+      const optionsSource =
+        schedule.shuffle_options && q.question_type !== 'benar_salah'
+          ? seededShuffleIds(
+              q.options.map((o) => o.id),
+              `${session.id}:${q.id}`,
+            )
+              .map((oid) => q.options.find((o) => o.id === oid)!)
+              .filter(Boolean)
+          : q.options;
+
+      const relabeled = relabelShuffledOptions(q.question_type, optionsSource);
+      const ans = answerMap.get(q.id);
+      const isCorrect =
+        ans !== undefined
+          ? ans.is_correct
+          : q.question_type === 'uraian'
+            ? null
+            : false;
+
+      return {
+        question_id: q.id,
+        number: idx + 1,
+        question_type: q.question_type,
+        prompt: q.prompt,
+        media_url: q.media_url,
+        weight: q.weight,
+        options: relabeled.map((o) => ({
+          id: o.id,
+          label: o.label,
+          option_text: o.option_text,
+          ...(includeExplanation
+            ? { match_target: o.match_target, is_correct: o.is_correct }
+            : {}),
+        })),
+        answer_value: ans?.answer_value ?? null,
+        is_flagged: Boolean(ans?.is_flagged),
+        is_correct: isCorrect,
+        points_earned: ans?.points_earned ?? 0,
+        ...(includeExplanation
+          ? { correct_answer: q.correct_answer, explanation: q.explanation }
+          : {}),
+      };
+    });
+
+  const result = db.exam_results.find((r) => r.session_id === session.id) || null;
+
+  return {
+    session,
+    result,
+    participant: sanitizeParticipant(participant),
+    schedule,
+    bank,
+    can_show_explanation: includeExplanation,
+    items,
+  };
 }
 
 function refreshExpiredAutoTokens(db: StoredDatabase): boolean {
@@ -2104,6 +2187,111 @@ async function startServer() {
     },
   );
 
+  app.get(
+    '/api/results/schedule/:scheduleId/analysis',
+    requireAuth,
+    requireRole(['administrator', 'operator']),
+    (req: AuthenticatedRequest, res: Response) => {
+      const db = loadDatabase();
+      const schedule = db.exam_schedules.find((s) => s.id === req.params.scheduleId);
+      if (!schedule) {
+        res.status(404).json({ error: 'Jadwal ujian tidak ditemukan.' });
+        return;
+      }
+      if (req.authUser!.unit !== 'Semua Unit' && schedule.unit !== req.authUser!.unit) {
+        res.status(403).json({ error: 'Akses ditolak untuk unit ini.' });
+        return;
+      }
+      const bank = db.question_banks.find((b) => b.id === schedule.bank_id);
+      if (!bank) {
+        res.status(404).json({ error: 'Bank soal tidak ditemukan.' });
+        return;
+      }
+
+      const scheduleResults = db.exam_results.filter((r) => r.schedule_id === schedule.id);
+      const sessionIds = scheduleResults.map((r) => r.session_id);
+      const questions = [...db.questions]
+        .filter((q) => q.bank_id === schedule.bank_id)
+        .sort((a, b) => a.order_index - b.order_index);
+
+      const items = questions.map((q, idx) => {
+        let answeredCount = 0;
+        let unansweredCount = 0;
+        let correctCount = 0;
+        let incorrectCount = 0;
+        let manualCount = 0;
+        let sumPoints = 0;
+
+        for (const sid of sessionIds) {
+          const ans = db.exam_answers.find(
+            (a) => a.session_id === sid && a.question_id === q.id,
+          );
+          if (ans && isAnswerProvided(ans.answer_value)) {
+            answeredCount++;
+          } else {
+            unansweredCount++;
+          }
+          if (ans?.is_correct === true) correctCount++;
+          else if (ans?.is_correct === false) incorrectCount++;
+          else if (q.question_type === 'uraian') manualCount++;
+          sumPoints += Number(ans?.points_earned || 0);
+        }
+
+        const attempts = sessionIds.length;
+        return {
+          question_id: q.id,
+          number: idx + 1,
+          question_type: q.question_type,
+          prompt: q.prompt,
+          weight: q.weight,
+          attempts,
+          answered_count: answeredCount,
+          unanswered_count: unansweredCount,
+          correct_count: correctCount,
+          incorrect_count: incorrectCount,
+          manual_count: manualCount,
+          avg_points: attempts > 0 ? Number((sumPoints / attempts).toFixed(2)) : 0,
+          correct_rate:
+            attempts > 0 ? Number(((correctCount / attempts) * 100).toFixed(1)) : 0,
+        };
+      });
+
+      res.json({
+        schedule,
+        bank,
+        total_participants: sessionIds.length,
+        items,
+      });
+    },
+  );
+
+  app.get(
+    '/api/results/:sessionId/review',
+    requireAuth,
+    requireRole(['administrator', 'operator']),
+    (req: AuthenticatedRequest, res: Response) => {
+      const db = loadDatabase();
+      const session = db.exam_sessions.find((s) => s.id === req.params.sessionId);
+      if (!session) {
+        res.status(404).json({ error: 'Sesi ujian tidak ditemukan.' });
+        return;
+      }
+      const schedule = db.exam_schedules.find((s) => s.id === session.schedule_id);
+      const bank = schedule ? db.question_banks.find((b) => b.id === schedule.bank_id) : undefined;
+      const participant = db.participants.find((p) => p.id === session.participant_id);
+      if (!schedule || !bank || !participant) {
+        res.status(404).json({ error: 'Data sesi ujian tidak lengkap.' });
+        return;
+      }
+      if (req.authUser!.unit !== 'Semua Unit' && participant.unit !== req.authUser!.unit) {
+        res.status(403).json({ error: 'Akses ditolak untuk unit ini.' });
+        return;
+      }
+
+      res.json(buildSessionReviewServer(db, session, schedule, bank, participant, true));
+    },
+  );
+
   // ==================== BACKUP & RESTORE (ADMIN ONLY) ====================
 
   app.get(
@@ -2481,6 +2669,15 @@ async function startServer() {
                 )
               : undefined;
 
+          const relabeledOptions = relabelShuffledOptions(
+            q.question_type,
+            optionsSource.map((o) => ({
+              id: o.id,
+              label: o.label,
+              option_text: o.option_text,
+            })),
+          );
+
           return {
             id: q.id,
             question_type: q.question_type,
@@ -2488,11 +2685,7 @@ async function startServer() {
             media_url: q.media_url,
             weight: q.weight,
             match_choices: matchChoices,
-            options: optionsSource.map((o) => ({
-              id: o.id,
-              label: o.label,
-              option_text: o.option_text,
-            })),
+            options: relabeledOptions,
           };
         });
 
@@ -2505,7 +2698,7 @@ async function startServer() {
         }));
 
       const result =
-        ['selesai', 'dihentikan_paksa'].includes(session.status) && schedule.show_results
+        ['selesai', 'dihentikan_paksa', 'diblokir'].includes(session.status) && schedule.show_results
           ? db.exam_results.find((r) => r.session_id === session.id) || null
           : null;
 
@@ -2610,12 +2803,19 @@ async function startServer() {
 
       const maxViolations = schedule?.anti_cheat.max_violations ?? 3;
       let blocked = false;
+      let result: ReturnType<typeof finalizeSessionServer> = null;
       if (session.violation_count >= maxViolations) {
-        session.status = 'diblokir';
         blocked = true;
+        result = finalizeSessionServer(db, session.id, 'diblokir');
       }
       saveDatabase(db);
-      res.json({ violation_count: session.violation_count, max_violations: maxViolations, blocked });
+      res.json({
+        violation_count: session.violation_count,
+        max_violations: maxViolations,
+        blocked,
+        show_results: schedule?.show_results ?? false,
+        result: blocked && schedule?.show_results ? result : null,
+      });
     },
   );
 
@@ -2646,6 +2846,50 @@ async function startServer() {
         show_results: schedule?.show_results ?? false,
         result: schedule?.show_results ? result : null,
       });
+    },
+  );
+
+  app.get(
+    '/api/student/exam/:sessionId/review',
+    requireAuth,
+    requireRole(['peserta']),
+    (req: AuthenticatedRequest, res: Response) => {
+      const db = loadDatabase();
+      const participant = db.participants.find((p) => p.id === req.authUser!.id);
+      const session = db.exam_sessions.find(
+        (s) => s.id === req.params.sessionId && s.participant_id === req.authUser!.id,
+      );
+      if (!participant || !session) {
+        res.status(404).json({ error: 'Sesi ujian tidak ditemukan.' });
+        return;
+      }
+      if (!['selesai', 'dihentikan_paksa', 'diblokir'].includes(session.status)) {
+        res.status(403).json({ error: 'Rekap dan analisis hasil hanya tersedia setelah ujian selesai.' });
+        return;
+      }
+      const schedule = db.exam_schedules.find((s) => s.id === session.schedule_id);
+      const bank = schedule ? db.question_banks.find((b) => b.id === schedule.bank_id) : undefined;
+      if (!schedule || !bank) {
+        res.status(404).json({ error: 'Jadwal atau bank soal tidak ditemukan.' });
+        return;
+      }
+      if (!schedule.show_results) {
+        res.status(403).json({
+          error: 'Rekap hasil dan analisis tidak ditampilkan sesuai pengaturan ujian.',
+        });
+        return;
+      }
+
+      res.json(
+        buildSessionReviewServer(
+          db,
+          session,
+          schedule,
+          bank,
+          participant,
+          Boolean(schedule.show_explanation),
+        ),
+      );
     },
   );
 

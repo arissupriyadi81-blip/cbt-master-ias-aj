@@ -641,3 +641,21 @@ export function matchesScheduleForParticipant(
   );
 }
 
+/**
+ * Keeps positional display labels (A, B, C, D, E...) fixed in order for objective choice questions
+ * even after the underlying option items have been shuffled.
+ */
+export function relabelShuffledOptions<T extends { id: string; label: string; option_text: string }>(
+  questionType: Question['question_type'],
+  options: T[],
+): T[] {
+  if (questionType !== 'pilihan_ganda' && questionType !== 'pilihan_ganda_kompleks') {
+    return options;
+  }
+  return options.map((opt, idx) => ({
+    ...opt,
+    label: String.fromCharCode(65 + idx),
+  }));
+}
+
+

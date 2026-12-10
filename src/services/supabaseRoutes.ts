@@ -161,6 +161,22 @@ export function parseSupabaseRoute(rawUrl: string, method = 'GET'): SupabaseRout
   if (pathname === '/api/results' && upperMethod === 'GET') {
     return { kind: 'rpc', action: 'list_results', params: {} };
   }
+  m = pathname.match(/^\/api\/results\/schedule\/([^/]+)\/analysis$/);
+  if (m && upperMethod === 'GET') {
+    return {
+      kind: 'rpc',
+      action: 'admin_schedule_item_analysis',
+      params: { scheduleId: decodeURIComponent(m[1]) },
+    };
+  }
+  m = pathname.match(/^\/api\/results\/([^/]+)\/review$/);
+  if (m && upperMethod === 'GET') {
+    return {
+      kind: 'rpc',
+      action: 'admin_session_review',
+      params: { sessionId: decodeURIComponent(m[1]) },
+    };
+  }
   if (pathname === '/api/backup/logs' && upperMethod === 'GET') {
     return { kind: 'rpc', action: 'list_backup_logs', params: {} };
   }
@@ -178,7 +194,7 @@ export function parseSupabaseRoute(rawUrl: string, method = 'GET'): SupabaseRout
   if (m && upperMethod === 'POST') {
     return { kind: 'rpc', action: 'student_start_exam', params: { scheduleId: decodeURIComponent(m[1]) } };
   }
-  m = pathname.match(/^\/api\/student\/exam\/([^/]+)\/(state|answer|violation|submit)$/);
+  m = pathname.match(/^\/api\/student\/exam\/([^/]+)\/(state|answer|violation|submit|review)$/);
   if (m) {
     const sessionId = decodeURIComponent(m[1]);
     const sub = m[2];
@@ -193,6 +209,9 @@ export function parseSupabaseRoute(rawUrl: string, method = 'GET'): SupabaseRout
     }
     if (sub === 'submit' && upperMethod === 'POST') {
       return { kind: 'rpc', action: 'student_submit_exam', params: { sessionId } };
+    }
+    if (sub === 'review' && upperMethod === 'GET') {
+      return { kind: 'rpc', action: 'student_session_review', params: { sessionId } };
     }
   }
 

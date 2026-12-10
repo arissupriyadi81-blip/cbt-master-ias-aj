@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   AlertCircle,
+  BarChart3,
   BookOpen,
   CheckCircle2,
   Clock,
@@ -13,11 +14,18 @@ import {
   Sun,
 } from 'lucide-react';
 import { Modal } from '../../components/common/Modal';
+import { SessionReviewModal } from '../../components/results/SessionReviewModal';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useToast } from '../../contexts/ToastContext';
 import { apiFetch } from '../../services/api';
-import type { ExamResult, ExamSchedule, ExamSession, Participant } from '../../types';
+import type {
+  ExamResult,
+  ExamSchedule,
+  ExamSession,
+  Participant,
+  SessionReviewData,
+} from '../../types';
 
 interface StudentExamCard {
   schedule: ExamSchedule;
@@ -52,6 +60,11 @@ export function StudentDashboardPage() {
   const [selectedCard, setSelectedCard] = useState<StudentExamCard | null>(null);
   const [tokenInput, setTokenInput] = useState('');
   const [starting, setStarting] = useState(false);
+
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const [reviewData, setReviewData] = useState<SessionReviewData | null>(null);
+  const [reviewLoading, setReviewLoading] = useState(false);
+  const [reviewError, setReviewError] = useState<string | null>(null);
 
   const fetchDashboard = useCallback(async () => {
     setLoading(true);
@@ -100,6 +113,23 @@ export function StudentDashboardPage() {
     }
   };
 
+  const handleOpenReview = async (sessionId: string) => {
+    setReviewOpen(true);
+    setReviewLoading(true);
+    setReviewError(null);
+    setReviewData(null);
+    try {
+      const res = await apiFetch<SessionReviewData>(`/api/student/exam/${sessionId}/review`);
+      setReviewData(res);
+    } catch (err) {
+      setReviewError(
+        err instanceof Error ? err.message : 'Gagal memuat rekap dan analisis hasil ujian.',
+      );
+    } finally {
+      setReviewLoading(false);
+    }
+  };
+
   const handleLogout = async () => {
     await logout();
     navigate('/login');
@@ -109,10 +139,18 @@ export function StudentDashboardPage() {
     data?.exams.filter(
       (e) =>
         e.schedule.status !== 'selesai' &&
+        !e.is_blocked &&
         (e.active_session !== null || e.attempts_used < e.schedule.max_attempts),
     ) || [];
 
   const completedExams = data?.exams.filter((e) => e.latest_result !== null) || [];
+  const hiddenCompletedExams =
+    data?.exams.filter(
+      (e) =>
+        e.latest_result === null &&
+        !e.active_session &&
+        (e.is_blocked || e.attempts_used >= e.schedule.max_attempts),
+    ) || [];
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex flex-col">
@@ -291,7 +329,7 @@ export function StudentDashboardPage() {
               </section>
 
               {/* Completed Exams */}
-              {completedExams.length > 0 && (
+              {(completedExams.length > 0 || hiddenCompletedExams.length > 0) && (
                 <section className="space-y-3">
                   <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                     Riwayat Hasil Ujian
@@ -314,7 +352,7 @@ export function StudentDashboardPage() {
                           </p>
                         </div>
                         {card.latest_result && (
-                          <div className="flex items-center gap-4 tabular-nums">
+                          <div className="flex flex-wrap items-center gap-3 sm:gap-4 tabular-nums">
                             <div className="text-right">
                               <p className="text-xs text-slate-500">
                                 Nilai (KKM {card.latest_result.kkm})
@@ -333,8 +371,38 @@ export function StudentDashboardPage() {
                               <CheckCircle2 className="w-4 h-4" />
                               {card.latest_result.is_passed ? 'Tuntas' : 'Belum Tuntas'}
                             </span>
+                            {card.schedule.show_results && (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenReview(card.latest_result!.session_id)}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border border-emerald-600 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 transition-colors"
+                              >
+                                <BarChart3 className="w-3.5 h-3.5" />
+                                <span>Lihat Rekap &amp; Analisis</span>
+                              </button>
+                            )}
                           </div>
                         )}
+                      </div>
+                    ))}
+                    {hiddenCompletedExams.map((card) => (
+                      <div
+                        key={card.schedule.id}
+                        className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      >
+                        <div>
+                          <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                            {card.schedule.name}
+                          </p>
+                          <p className="text-xs text-slate-500 mt-0.5">
+                            {card.subject} · Percobaan: {card.attempts_used}/{card.schedule.max_attempts}
+                          </p>
+                        </div>
+                        <span className="text-xs text-slate-500 italic">
+                          {card.is_blocked
+                            ? 'Sesi dihentikan karena batas pelanggaran (nilai disembunyikan)'
+                            : 'Selesai — Nilai tidak ditampilkan sesuai pengaturan ujian'}
+                        </span>
                       </div>
                     ))}
                   </div>
@@ -415,6 +483,15 @@ export function StudentDashboardPage() {
           </form>
         )}
       </Modal>
+
+      <SessionReviewModal
+        open={reviewOpen}
+        onClose={() => setReviewOpen(false)}
+        review={reviewData}
+        loading={reviewLoading}
+        error={reviewError}
+        mode="participant"
+      />
     </div>
   );
 }

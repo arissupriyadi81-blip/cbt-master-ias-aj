@@ -4,23 +4,32 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  BarChart3,
   CheckCircle2,
   Clock,
   Flag,
   Maximize2,
   Save,
+  ShieldAlert,
   ZoomIn,
 } from 'lucide-react';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
 import { ImageLightboxModal } from '../../components/common/ImageLightboxModal';
 import { RichTextContent } from '../../components/common/RichTextContent';
 import { RichTextEditor } from '../../components/common/RichTextEditor';
+import { SessionReviewModal } from '../../components/results/SessionReviewModal';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { apiFetch } from '../../services/api';
 import { isAnswerProvided } from '../../utils/examLogic';
 import { createExamAnswerSaver, type ExamSaveStatus } from '../../utils/examSaveQueue';
-import type { ExamResult, ExamSchedule, ExamSession, QuestionType } from '../../types';
+import type {
+  ExamResult,
+  ExamSchedule,
+  ExamSession,
+  QuestionType,
+  SessionReviewData,
+} from '../../types';
 
 interface SafeStudentQuestion {
   id: string;
@@ -74,9 +83,23 @@ export function StudentExamPage() {
   const [submitting, setSubmitting] = useState(false);
   const [blockedAlert, setBlockedAlert] = useState(false);
   const [zoomedImageUrl, setZoomedImageUrl] = useState<string | null>(null);
+  const [violationModal, setViolationModal] = useState<{
+    count: number;
+    max: number;
+    description: string;
+  } | null>(null);
+  const [pauseSecondsLeft, setPauseSecondsLeft] = useState(0);
+
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const [reviewData, setReviewData] = useState<SessionReviewData | null>(null);
+  const [reviewLoading, setReviewLoading] = useState(false);
+  const [reviewError, setReviewError] = useState<string | null>(null);
 
   const autoSubmittedRef = useRef(false);
   const answerMapRef = useRef<Record<string, StudentAnswerState>>({});
+  const lastViolationAtRef = useRef(0);
+  const violationActiveRef = useRef(false);
+  const violationSubmittingRef = useRef(false);
   const saverRef = useRef<ReturnType<
     typeof createExamAnswerSaver<StudentAnswerState['answer_value']>
   > | null>(null);
@@ -198,33 +221,89 @@ export function StudentExamPage() {
     return () => clearInterval(timer);
   }, [session, handleSubmitExam]);
 
+  // Countdown timer for 30s violation pause
+  useEffect(() => {
+    if (!violationModal || pauseSecondsLeft <= 0) return;
+    const timer = setInterval(() => {
+      setPauseSecondsLeft((prev) => Math.max(0, prev - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [violationModal, pauseSecondsLeft]);
+
+  const handleOpenReview = useCallback(async () => {
+    if (!sessionId) return;
+    setReviewOpen(true);
+    setReviewLoading(true);
+    setReviewError(null);
+    try {
+      const data = await apiFetch<SessionReviewData>(`/api/student/exam/${sessionId}/review`);
+      setReviewData(data);
+    } catch (err) {
+      setReviewError(
+        err instanceof Error ? err.message : 'Gagal memuat rekap dan analisis hasil ujian.',
+      );
+    } finally {
+      setReviewLoading(false);
+    }
+  }, [sessionId]);
+
   // Anti-cheat listeners
   useEffect(() => {
     if (!session || session.status !== 'sedang_ujian' || !schedule) return;
     const ac = schedule.anti_cheat;
 
     const recordViolation = async (type: string, desc: string) => {
+      const now = Date.now();
+      if (
+        violationActiveRef.current ||
+        violationSubmittingRef.current ||
+        now - lastViolationAtRef.current < 2500
+      ) {
+        return;
+      }
+      violationSubmittingRef.current = true;
+      lastViolationAtRef.current = now;
       try {
+        await saverRef.current?.flushAll().catch(() => {});
         const res = await apiFetch<{
-          violation_count: number;
-          max_violations: number;
-          blocked: boolean;
+          ok?: boolean;
+          violation_count?: number;
+          max_violations?: number;
+          blocked?: boolean;
+          show_results?: boolean;
+          result?: ExamResult | null;
         }>(`/api/student/exam/${session.id}/violation`, {
           method: 'POST',
           body: JSON.stringify({ violation_type: type, description: desc }),
         });
-        setSession((prev) => (prev ? { ...prev, violation_count: res.violation_count } : prev));
+        if (typeof res.violation_count !== 'number') return;
+        const maxVio = res.max_violations ?? ac.max_violations;
+        setSession((prev) => (prev ? { ...prev, violation_count: res.violation_count! } : prev));
         if (res.blocked) {
+          violationActiveRef.current = true;
+          setViolationModal(null);
+          setPauseSecondsLeft(0);
+          if (typeof res.show_results === 'boolean') {
+            setShowResultsFlag(res.show_results);
+          }
+          if (res.result !== undefined) {
+            setResult(res.result);
+          }
           setBlockedAlert(true);
           setSession((prev) => (prev ? { ...prev, status: 'diblokir' } : prev));
         } else {
-          showToast(
-            `Peringatan (${res.violation_count}/${res.max_violations}): ${desc}`,
-            'warning',
-          );
+          violationActiveRef.current = true;
+          setPauseSecondsLeft(30);
+          setViolationModal({
+            count: res.violation_count,
+            max: maxVio,
+            description: desc,
+          });
         }
       } catch {
         // Ignore network errors during violation ping
+      } finally {
+        violationSubmittingRef.current = false;
       }
     };
 
@@ -353,20 +432,66 @@ export function StudentExamPage() {
         <div className="max-w-md w-full bg-white dark:bg-slate-900 border border-red-200 dark:border-red-900 rounded-xl p-6 text-center space-y-4">
           <AlertTriangle className="w-10 h-10 text-red-600 mx-auto" />
           <h1 className="text-lg font-bold text-slate-900 dark:text-slate-100">
-            Sesi Ujian Diblokir Sementara
+            Ujian Dihentikan Karena Batas Pelanggaran
           </h1>
           <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-            Sistem mendeteksi pelanggaran melebihi batas yang diizinkan ({session?.violation_count}/
-            {schedule?.anti_cheat.max_violations}). Hubungi pengawas ujian untuk membuka blokir sesi Anda.
+            Sistem mendeteksi pelanggaran sebanyak {session?.violation_count}/
+            {schedule?.anti_cheat.max_violations} kali. Seluruh jawaban yang telah Anda isi
+            sebelumnya tetap tersimpan dan dinilai secara otomatis. Hubungi pengawas jika sesi
+            perlu dibuka kembali.
           </p>
-          <button
-            type="button"
-            onClick={() => navigate('/peserta')}
-            className="px-4 py-2 text-xs font-semibold rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900"
-          >
-            Kembali ke Dashboard Peserta
-          </button>
+
+          {showResultsFlag && result ? (
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1 tabular-nums">
+              <p className="text-xs text-slate-500">Nilai Akhir Dari Jawaban Tersimpan</p>
+              <p className="text-3xl font-bold text-slate-900 dark:text-slate-100">
+                {result.percentage}
+              </p>
+              <p
+                className={`text-xs font-semibold ${
+                  result.is_passed
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : 'text-red-600 dark:text-red-400'
+                }`}
+              >
+                {result.is_passed ? 'Tuntas KKM' : 'Belum Tuntas'} (KKM {result.kkm})
+              </p>
+            </div>
+          ) : (
+            <p className="text-xs text-slate-500 italic">
+              Nilai tidak ditampilkan langsung sesuai pengaturan ujian.
+            </p>
+          )}
+
+          <div className="space-y-2">
+            {showResultsFlag && result && (
+              <button
+                type="button"
+                onClick={handleOpenReview}
+                className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 text-xs font-semibold rounded-lg border border-emerald-600 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/30"
+              >
+                <BarChart3 className="w-4 h-4" />
+                <span>Lihat Rekap &amp; Analisis Hasil</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => navigate('/peserta')}
+              className="w-full px-4 py-2.5 text-xs font-semibold rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900"
+            >
+              Kembali ke Dashboard Peserta
+            </button>
+          </div>
         </div>
+
+        <SessionReviewModal
+          open={reviewOpen}
+          onClose={() => setReviewOpen(false)}
+          review={reviewData}
+          loading={reviewLoading}
+          error={reviewError}
+          mode="participant"
+        />
       </div>
     );
   }
@@ -406,14 +531,35 @@ export function StudentExamPage() {
             </p>
           )}
 
-          <button
-            type="button"
-            onClick={() => navigate('/peserta')}
-            className="w-full py-2.5 px-4 text-sm font-semibold rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white"
-          >
-            Kembali ke Dashboard Peserta
-          </button>
+          <div className="space-y-2">
+            {showResultsFlag && result && (
+              <button
+                type="button"
+                onClick={handleOpenReview}
+                className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 text-sm font-semibold rounded-lg border border-emerald-600 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/30"
+              >
+                <BarChart3 className="w-4 h-4" />
+                <span>Lihat Rekap &amp; Analisis Hasil</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => navigate('/peserta')}
+              className="w-full py-2.5 px-4 text-sm font-semibold rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white"
+            >
+              Kembali ke Dashboard Peserta
+            </button>
+          </div>
         </div>
+
+        <SessionReviewModal
+          open={reviewOpen}
+          onClose={() => setReviewOpen(false)}
+          review={reviewData}
+          loading={reviewLoading}
+          error={reviewError}
+          mode="participant"
+        />
       </div>
     );
   }
@@ -544,8 +690,9 @@ export function StudentExamPage() {
               {(currentQuestion.question_type === 'pilihan_ganda' ||
                 currentQuestion.question_type === 'benar_salah') && (
                 <div className="space-y-2.5">
-                  {currentQuestion.options.map((opt) => {
+                  {currentQuestion.options.map((opt, optIdx) => {
                     const checked = currentAnswer?.answer_value === opt.id;
+                    const displayLabel = String.fromCharCode(65 + optIdx);
                     return (
                       <label
                         key={opt.id}
@@ -566,7 +713,7 @@ export function StudentExamPage() {
                         />
                         <span className="text-sm text-slate-800 dark:text-slate-200">
                           {currentQuestion.question_type === 'pilihan_ganda' && (
-                            <strong className="mr-2">{opt.label}.</strong>
+                            <strong className="mr-2">{displayLabel}.</strong>
                           )}
                           {opt.option_text}
                         </span>
@@ -579,11 +726,12 @@ export function StudentExamPage() {
               {currentQuestion.question_type === 'pilihan_ganda_kompleks' && (
                 <div className="space-y-2.5">
                   <p className="text-xs text-slate-500">Pilih lebih dari satu jawaban yang benar:</p>
-                  {currentQuestion.options.map((opt) => {
+                  {currentQuestion.options.map((opt, optIdx) => {
                     const selected = Array.isArray(currentAnswer?.answer_value)
                       ? currentAnswer.answer_value
                       : [];
                     const checked = selected.includes(opt.id);
+                    const displayLabel = String.fromCharCode(65 + optIdx);
                     return (
                       <label
                         key={opt.id}
@@ -605,7 +753,7 @@ export function StudentExamPage() {
                           className="mt-1"
                         />
                         <span className="text-sm text-slate-800 dark:text-slate-200">
-                          <strong className="mr-2">{opt.label}.</strong>
+                          <strong className="mr-2">{displayLabel}.</strong>
                           {opt.option_text}
                         </span>
                       </label>
@@ -819,6 +967,67 @@ export function StudentExamPage() {
         alt={`Gambar Soal Nomor ${currentIdx + 1}`}
         onClose={() => setZoomedImageUrl(null)}
       />
+
+      {violationModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm"
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="violation-modal-title"
+        >
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 border-2 border-amber-400 dark:border-amber-600 rounded-2xl shadow-2xl p-6 text-center space-y-4">
+            <div className="w-12 h-12 rounded-full bg-amber-100 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 flex items-center justify-center mx-auto">
+              <ShieldAlert className="w-6 h-6" />
+            </div>
+
+            <div className="space-y-1.5">
+              <h2
+                id="violation-modal-title"
+                className="text-lg font-bold text-slate-900 dark:text-slate-100"
+              >
+                Pelanggaran Ujian Terdeteksi
+              </h2>
+              <p className="text-xs font-semibold text-amber-700 dark:text-amber-400">
+                Peringatan ke-{violationModal.count} dari batas {violationModal.max} pelanggaran
+              </p>
+              <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                {violationModal.description} Sesuai aturan ujian, lembar pengerjaan dijeda selama
+                30 detik sebelum Anda dapat melanjutkan kembali.
+              </p>
+            </div>
+
+            <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 tabular-nums">
+              <p className="text-[11px] uppercase tracking-wider text-slate-500">
+                Waktu Jeda Tersisa
+              </p>
+              <p className="text-3xl font-mono font-bold text-amber-600 dark:text-amber-400 mt-1">
+                {pauseSecondsLeft} detik
+              </p>
+            </div>
+
+            <p className="text-[11px] text-slate-500">
+              Jika mencapai {violationModal.max} kali pelanggaran, ujian akan dihentikan otomatis
+              dan jawaban Anda tetap tersimpan serta dinilai.
+            </p>
+
+            <button
+              type="button"
+              disabled={pauseSecondsLeft > 0}
+              onClick={() => {
+                setViolationModal(null);
+                setPauseSecondsLeft(0);
+                violationActiveRef.current = false;
+                lastViolationAtRef.current = Date.now();
+              }}
+              className="w-full py-2.5 px-4 rounded-lg text-sm font-semibold bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-300 dark:disabled:bg-slate-800 disabled:text-slate-500 text-white transition-colors"
+            >
+              {pauseSecondsLeft > 0
+                ? `Tunggu ${pauseSecondsLeft} detik untuk melanjutkan...`
+                : 'Lanjutkan Ujian'}
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

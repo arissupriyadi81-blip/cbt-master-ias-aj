@@ -10,6 +10,7 @@ import {
   isAnswerProvided,
   matchesScheduleForParticipant,
   matchesTargetClasses,
+  relabelShuffledOptions,
 } from './examLogic';
 import type { ExamResult, Question } from '../types';
 
@@ -226,4 +227,32 @@ test('matchesScheduleForParticipant matches unit, wildcards, guru, and case/pref
   assert.equal(matchesTargetClasses(['6A'], '', 'Guru'), false);
   assert.equal(matchesTargetClasses(['Guru'], '', 'Guru'), true);
 });
+
+test('relabelShuffledOptions keeps A-E positional labels fixed while shuffled option ids/texts move', () => {
+  const shuffled = [
+    { id: 'opt-d', label: 'D', option_text: 'Jakarta' },
+    { id: 'opt-a', label: 'A', option_text: 'Bandung' },
+    { id: 'opt-e', label: 'E', option_text: 'Surabaya' },
+    { id: 'opt-b', label: 'B', option_text: 'Medan' },
+    { id: 'opt-c', label: 'C', option_text: 'Semarang' },
+  ];
+  const relabeled = relabelShuffledOptions('pilihan_ganda', shuffled);
+  assert.deepEqual(
+    relabeled.map((o) => `${o.label}:${o.id}:${o.option_text}`),
+    [
+      'A:opt-d:Jakarta',
+      'B:opt-a:Bandung',
+      'C:opt-e:Surabaya',
+      'D:opt-b:Medan',
+      'E:opt-c:Semarang',
+    ],
+  );
+  // benar_salah keeps original labels
+  const tf = [
+    { id: 'o1', label: 'Benar', option_text: 'Benar' },
+    { id: 'o2', label: 'Salah', option_text: 'Salah' },
+  ];
+  assert.deepEqual(relabelShuffledOptions('benar_salah', tf), tf);
+});
+
 

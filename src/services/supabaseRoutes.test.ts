@@ -115,6 +115,8 @@ test('SUPABASE_SCHEMA_SQL grants school_profiles permissions, secures credential
     ['/api/monitoring/sessions/1/reset', 'POST'],
     ['/api/audit-logs', 'GET'],
     ['/api/results', 'GET'],
+    ['/api/results/1/review', 'GET'],
+    ['/api/results/schedule/1/analysis', 'GET'],
     ['/api/backup/logs', 'GET'],
     ['/api/backup/export', 'POST'],
     ['/api/backup/restore', 'POST'],
@@ -124,6 +126,7 @@ test('SUPABASE_SCHEMA_SQL grants school_profiles permissions, secures credential
     ['/api/student/exam/1/answer', 'POST'],
     ['/api/student/exam/1/violation', 'POST'],
     ['/api/student/exam/1/submit', 'POST'],
+    ['/api/student/exam/1/review', 'GET'],
   ];
 
   for (const [url, method] of sampleRoutes) {
