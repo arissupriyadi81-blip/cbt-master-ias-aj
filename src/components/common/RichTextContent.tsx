@@ -8,17 +8,21 @@ const ALIGN_CLASSES: Record<RichTextAlign, string> = {
   justify: 'text-justify',
 };
 
-function renderNode(node: RichTextNode, key: string): ReactNode {
+function renderNode(node: RichTextNode, key: string, inline: boolean): ReactNode {
   if (node.type === 'text') {
     return node.text;
   }
 
   if (node.tag === 'br') {
-    return <br key={key} />;
+    return inline ? ' ' : <br key={key} />;
   }
 
-  const children = node.children.map((child, idx) => renderNode(child, `${key}-${idx}`));
+  const children = node.children.map((child, idx) => renderNode(child, `${key}-${idx}`, inline));
   const alignClass = node.align ? ALIGN_CLASSES[node.align] : '';
+
+  if (inline && (node.tag === 'p' || node.tag === 'div')) {
+    return <Fragment key={key}>{children}</Fragment>;
+  }
 
   switch (node.tag) {
     case 'p':
@@ -90,6 +94,18 @@ function renderNode(node: RichTextNode, key: string): ReactNode {
           {children}
         </pre>
       );
+    case 'sub':
+      return (
+        <sub key={key} className="text-[0.75em] leading-none align-sub">
+          {children}
+        </sub>
+      );
+    case 'sup':
+      return (
+        <sup key={key} className="text-[0.75em] leading-none align-super">
+          {children}
+        </sup>
+      );
     case 'u':
       return (
         <u key={key} className="underline">
@@ -114,15 +130,32 @@ function renderNode(node: RichTextNode, key: string): ReactNode {
 interface RichTextContentProps {
   html: string | null | undefined;
   className?: string;
+  inline?: boolean;
 }
 
-export function RichTextContent({ html, className = '' }: RichTextContentProps) {
+export function RichTextContent({ html, className = '', inline = false }: RichTextContentProps) {
   const nodes = parseRichTextNodes(html);
   if (nodes.length === 0) return null;
 
+  if (inline) {
+    return (
+      <span className={`leading-relaxed break-words ${className}`.trim()}>
+        {nodes.map((node, idx) => (
+          <Fragment key={`rt-${idx}`}>
+            {idx > 0 && node.type === 'element' && (node.tag === 'p' || node.tag === 'div')
+              ? ' '
+              : null}
+            {renderNode(node, `rt-${idx}`, true)}
+          </Fragment>
+        ))}
+      </span>
+    );
+  }
+
   return (
     <div className={`leading-relaxed break-words ${className}`.trim()}>
-      <Fragment>{nodes.map((node, idx) => renderNode(node, `rt-${idx}`))}</Fragment>
+      <Fragment>{nodes.map((node, idx) => renderNode(node, `rt-${idx}`, false))}</Fragment>
     </div>
   );
 }
+

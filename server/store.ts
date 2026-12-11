@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 export type EducationUnit = 'Pra Dasar' | 'SD' | 'SMP' | 'SMA';
+export type BankEducationUnit = EducationUnit | 'Semua Unit';
 export type StaffRole = 'administrator' | 'operator';
 export type UserRole = StaffRole | 'peserta';
 export type ParticipantCategory = 'Siswa' | 'Guru';
@@ -107,7 +108,7 @@ export interface StoredDatabase {
     name: string;
     exam_title: string;
     description: string;
-    unit: EducationUnit;
+    unit: BankEducationUnit;
     subject: string;
     class_name: string;
     academic_year_id: string;
@@ -124,7 +125,7 @@ export interface StoredDatabase {
     name: string;
     bank_id: string;
     exam_type: string;
-    unit: EducationUnit;
+    unit: BankEducationUnit;
     target_classes: string[];
     academic_year_id: string;
     semester_id: string;

@@ -185,15 +185,41 @@ export function QuestionBankEditorPage() {
       showToast('Pertanyaan soal tidak boleh kosong.', 'warning');
       return;
     }
+
+    if (qType === 'pilihan_ganda' || qType === 'pilihan_ganda_kompleks') {
+      const emptyOpt = options.find((o) => isRichTextEmpty(o.option_text));
+      if (emptyOpt) {
+        showToast(`Pilihan ${emptyOpt.label} wajib diisi.`, 'warning');
+        return;
+      }
+      if (!options.some((o) => o.is_correct)) {
+        showToast('Tandai minimal satu pilihan jawaban yang benar.', 'warning');
+        return;
+      }
+    }
+
     const cleanPrompt = sanitizeRichTextHtml(prompt);
+    const preparedOptions =
+      qType === 'menjodohkan'
+        ? options.map((o, idx) => ({
+            ...o,
+            label: o.option_text || `Item ${idx + 1}`,
+            is_correct: true,
+          }))
+        : qType === 'pilihan_ganda' || qType === 'pilihan_ganda_kompleks'
+          ? options.map((o, idx) => ({
+              ...o,
+              label: String.fromCharCode(65 + idx),
+              option_text: sanitizeRichTextHtml(o.option_text),
+              order_index: idx,
+            }))
+          : options;
+
     const payload = {
       question_type: qType,
       prompt: cleanPrompt,
       media_url: mediaUrl.trim() || undefined,
-      options:
-        qType === 'menjodohkan'
-          ? options.map((o, idx) => ({ ...o, label: o.option_text || `Item ${idx + 1}`, is_correct: true }))
-          : options,
+      options: preparedOptions,
       correct_answer:
         qType === 'isian_singkat' || qType === 'uraian' ? correctAnswer : undefined,
       weight,
@@ -478,9 +504,16 @@ export function QuestionBankEditorPage() {
                           : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'
                       }`}
                     >
-                      {q.question_type === 'menjodohkan'
-                        ? `${o.option_text} → ${o.match_target}`
-                        : `${o.label}. ${o.option_text}`}
+                      {q.question_type === 'menjodohkan' ? (
+                        <span>
+                          {o.option_text} → {o.match_target}
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-start gap-1.5">
+                          <span className="font-semibold shrink-0">{o.label}.</span>
+                          <RichTextContent inline html={o.option_text} />
+                        </span>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -493,9 +526,10 @@ export function QuestionBankEditorPage() {
               )}
 
               {q.explanation && (
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Pembahasan: {q.explanation}
-                </p>
+                <div className="text-xs text-slate-500 dark:text-slate-400 flex items-start gap-1.5">
+                  <span className="font-medium shrink-0">Pembahasan:</span>
+                  <RichTextContent inline html={q.explanation} />
+                </div>
               )}
             </div>
           ))}
@@ -671,7 +705,7 @@ export function QuestionBankEditorPage() {
               </div>
 
               {options.map((opt, idx) => (
-                <div key={opt.id} className="flex items-center gap-2">
+                <div key={opt.id} className="flex items-start gap-2">
                   <input
                     type={qType === 'pilihan_ganda_kompleks' ? 'checkbox' : 'radio'}
                     name="correct-option"
@@ -690,22 +724,56 @@ export function QuestionBankEditorPage() {
                       }
                     }}
                     aria-label={`Tandai opsi ${opt.label} benar`}
+                    className="mt-2.5 shrink-0"
                   />
-                  <span className="w-14 text-xs font-semibold">{opt.label}</span>
-                  <input
-                    type="text"
-                    required
-                    disabled={qType === 'benar_salah'}
-                    value={opt.option_text}
-                    onChange={(e) =>
-                      setOptions(
-                        options.map((o, i) =>
-                          i === idx ? { ...o, option_text: e.target.value } : o,
-                        ),
-                      )
-                    }
-                    className="flex-1 px-3 py-1.5 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                  />
+                  <span className="w-8 pt-2 text-xs font-semibold shrink-0">{opt.label}</span>
+                  {qType === 'benar_salah' ? (
+                    <input
+                      type="text"
+                      required
+                      disabled
+                      value={opt.option_text}
+                      readOnly
+                      className="flex-1 px-3 py-1.5 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900"
+                    />
+                  ) : (
+                    <div className="flex-1 min-w-0">
+                      <RichTextEditor
+                        compact
+                        id={`opt-editor-${opt.id}`}
+                        value={opt.option_text}
+                        onChange={(html) =>
+                          setOptions((prev) =>
+                            prev.map((o, i) => (i === idx ? { ...o, option_text: html } : o)),
+                          )
+                        }
+                        placeholder={`Isi pilihan ${opt.label} (bisa teks atau rumus)...`}
+                      />
+                    </div>
+                  )}
+                  {qType !== 'benar_salah' && options.length > 2 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const remaining = options
+                          .filter((_, i) => i !== idx)
+                          .map((o, i) => ({
+                            ...o,
+                            label: String.fromCharCode(65 + i),
+                            order_index: i,
+                          }));
+                        if (qType === 'pilihan_ganda' && !remaining.some((o) => o.is_correct) && remaining[0]) {
+                          remaining[0] = { ...remaining[0], is_correct: true };
+                        }
+                        setOptions(remaining);
+                      }}
+                      aria-label={`Hapus pilihan ${opt.label}`}
+                      title="Hapus pilihan"
+                      className="mt-1.5 p-1.5 rounded-lg border border-red-200 dark:border-red-900 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
               ))}
             </div>

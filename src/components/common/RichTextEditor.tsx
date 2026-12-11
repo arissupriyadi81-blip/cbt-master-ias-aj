@@ -35,12 +35,32 @@ interface RichTextEditorProps {
   onBlur?: () => void;
   placeholder?: string;
   minHeight?: number;
+  compact?: boolean;
   disabled?: boolean;
   disablePaste?: boolean;
   error?: string | null;
 }
 
-const MATH_SYMBOLS = ['±', '×', '÷', '≤', '≥', '≠', '≈', '°', 'π', '√', '∑', 'α', 'β', '→', '←', '↔'];
+const MATH_SYMBOLS = [
+  '±', '×', '÷', '≤',
+  '≥', '≠', '≈', '≡',
+  '°', 'π', '√', '∛',
+  '∑', '∫', '∞', '⁄',
+  'α', 'β', 'γ', 'θ',
+  'Δ', 'Ω', 'μ', '∈',
+  '→', '←', '↔', '⇌',
+  '∪', '∩', '∠', '⊥',
+  '²', '³', '½', '¼',
+];
+
+const FORMULA_SNIPPETS: Array<{ label: string; title: string; html: string }> = [
+  { label: 'x²', title: 'Pangkat dua (x²)', html: 'x<sup>2</sup>' },
+  { label: 'xⁿ', title: 'Pangkat n (xⁿ)', html: 'x<sup>n</sup>' },
+  { label: 'H₂O', title: 'Rumus kimia (H₂O)', html: 'H<sub>2</sub>O' },
+  { label: 'a⁄b', title: 'Pecahan (a⁄b)', html: '<sup>a</sup>⁄<sub>b</sub>' },
+  { label: '√x', title: 'Akar kuadrat (√x)', html: '√(x)' },
+  { label: '∑x', title: 'Sigma (∑xᵢ)', html: '∑x<sub>i</sub>' },
+];
 
 function buildDomNode(node: RichTextNode, doc: Document): Node {
   if (node.type === 'text') {
@@ -72,25 +92,50 @@ export function RichTextEditor({
   onChange,
   onBlur,
   placeholder = 'Ketik teks di sini...',
-  minHeight = 140,
+  minHeight,
+  compact = false,
   disabled = false,
   disablePaste = false,
   error = null,
 }: RichTextEditorProps) {
   const editorRef = useRef<HTMLDivElement>(null);
+  const symbolMenuRef = useRef<HTMLDivElement>(null);
   const lastSyncedRef = useRef<string>('');
   const [symbolsOpen, setSymbolsOpen] = useState(false);
+
+  const effectiveMinHeight = minHeight ?? (compact ? 46 : 140);
 
   // Sync external value changes (e.g., opening editor modal, switching question, resetting)
   useEffect(() => {
     const el = editorRef.current;
     if (!el) return;
     const sanitizedIncoming = sanitizeRichTextHtml(value);
-    if (sanitizedIncoming !== lastSyncedRef.current && sanitizeRichTextHtml(el.innerHTML) !== sanitizedIncoming) {
+    if (
+      sanitizedIncoming !== lastSyncedRef.current &&
+      sanitizeRichTextHtml(el.innerHTML) !== sanitizedIncoming
+    ) {
       hydrateEditorDom(el, value);
       lastSyncedRef.current = sanitizedIncoming;
     }
   }, [value]);
+
+  useEffect(() => {
+    if (!symbolsOpen) return;
+    const handleOutside = (event: MouseEvent) => {
+      if (symbolMenuRef.current && !symbolMenuRef.current.contains(event.target as Node)) {
+        setSymbolsOpen(false);
+      }
+    };
+    const handleEsc = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setSymbolsOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [symbolsOpen]);
 
   const emitChange = () => {
     const el = editorRef.current;
@@ -116,6 +161,42 @@ export function RichTextEditor({
     if (!el) return;
     el.focus();
     document.execCommand('insertText', false, symbol);
+    emitChange();
+    setSymbolsOpen(false);
+  };
+
+  const insertSafeHtml = (rawSnippetHtml: string) => {
+    if (disabled) return;
+    const el = editorRef.current;
+    if (!el) return;
+    el.focus();
+
+    const nodes = parseRichTextNodes(rawSnippetHtml);
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount > 0 && el.contains(sel.anchorNode)) {
+      const range = sel.getRangeAt(0);
+      range.deleteContents();
+      const frag = el.ownerDocument.createDocumentFragment();
+      let lastNode: Node | null = null;
+      for (const n of nodes) {
+        const built = buildDomNode(n, el.ownerDocument);
+        lastNode = built;
+        frag.appendChild(built);
+      }
+      range.insertNode(frag);
+      if (lastNode) {
+        range.setStartAfter(lastNode);
+        range.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+    } else {
+      const frag = el.ownerDocument.createDocumentFragment();
+      for (const n of nodes) {
+        frag.appendChild(buildDomNode(n, el.ownerDocument));
+      }
+      el.appendChild(frag);
+    }
     emitChange();
     setSymbolsOpen(false);
   };
@@ -160,7 +241,7 @@ export function RichTextEditor({
 
   const showPlaceholder = isRichTextEmpty(value);
 
-  const toolbarButtons: Array<{
+  const fullToolbarButtons: Array<{
     key: string;
     label: string;
     icon: typeof Bold;
@@ -253,6 +334,12 @@ export function RichTextEditor({
     },
   ];
 
+  const compactToolbarButtons = fullToolbarButtons.filter((b) =>
+    ['bold', 'italic', 'underline', 'sub', 'sup', 'clear'].includes(b.key),
+  );
+
+  const activeToolbarButtons = compact ? compactToolbarButtons : fullToolbarButtons;
+
   return (
     <div className="space-y-1.5">
       {label && (
@@ -269,8 +356,12 @@ export function RichTextEditor({
         }`}
       >
         {/* Formatting Toolbar */}
-        <div className="flex flex-wrap items-center gap-0.5 px-2 py-1.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/70 rounded-t-lg relative">
-          {toolbarButtons.map((btn) => {
+        <div
+          className={`flex flex-wrap items-center gap-0.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/70 rounded-t-lg relative ${
+            compact ? 'px-1.5 py-1' : 'px-2 py-1.5'
+          }`}
+        >
+          {activeToolbarButtons.map((btn) => {
             const Icon = btn.icon;
             return (
               <button
@@ -281,53 +372,86 @@ export function RichTextEditor({
                 onClick={btn.onClick}
                 title={btn.label}
                 aria-label={btn.label}
-                className="p-1.5 rounded text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white disabled:opacity-40 transition-colors"
+                className={`${
+                  compact ? 'p-1' : 'p-1.5'
+                } rounded text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white disabled:opacity-40 transition-colors`}
               >
                 <Icon className="w-3.5 h-3.5" />
               </button>
             );
           })}
 
-          <button
-            type="button"
-            disabled={disabled}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => runCommand('formatBlock', 'pre')}
-            title="Blok Kode / Rumus"
-            aria-label="Blok Kode atau Rumus"
-            className="p-1.5 rounded text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white disabled:opacity-40 transition-colors"
-          >
-            <Code className="w-3.5 h-3.5" />
-          </button>
+          {!compact && (
+            <button
+              type="button"
+              disabled={disabled}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => runCommand('formatBlock', 'pre')}
+              title="Blok Kode / Rumus"
+              aria-label="Blok Kode atau Rumus"
+              className="p-1.5 rounded text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white disabled:opacity-40 transition-colors"
+            >
+              <Code className="w-3.5 h-3.5" />
+            </button>
+          )}
 
-          <div className="relative">
+          <div className="relative" ref={symbolMenuRef}>
             <button
               type="button"
               disabled={disabled}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => setSymbolsOpen((prev) => !prev)}
-              title="Sisipkan Simbol Matematika & Sains"
-              aria-label="Sisipkan simbol"
+              title="Sisipkan Simbol & Template Rumus"
+              aria-label="Sisipkan simbol dan rumus"
               aria-expanded={symbolsOpen}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white disabled:opacity-40 transition-colors"
+              className={`inline-flex items-center gap-1 rounded text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white disabled:opacity-40 transition-colors ${
+                compact ? 'px-1.5 py-0.5' : 'px-2 py-1'
+              }`}
             >
               <Sigma className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Simbol</span>
+              <span className="hidden sm:inline">{compact ? 'Rumus' : 'Simbol & Rumus'}</span>
             </button>
 
             {symbolsOpen && (
-              <div className="absolute left-0 top-full mt-1 z-20 p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg grid grid-cols-4 gap-1 w-40">
-                {MATH_SYMBOLS.map((sym) => (
-                  <button
-                    key={sym}
-                    type="button"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => insertSymbol(sym)}
-                    className="h-8 rounded text-sm font-medium text-slate-800 dark:text-slate-100 hover:bg-emerald-50 dark:hover:bg-emerald-950/60 hover:text-emerald-700 dark:hover:text-emerald-300"
-                  >
-                    {sym}
-                  </button>
-                ))}
+              <div className="absolute left-0 top-full mt-1 z-30 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl w-64 max-h-60 overflow-y-auto space-y-2.5">
+                <div>
+                  <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 mb-1">
+                    Template Rumus Cepat
+                  </p>
+                  <div className="grid grid-cols-3 gap-1">
+                    {FORMULA_SNIPPETS.map((tpl) => (
+                      <button
+                        key={tpl.label}
+                        type="button"
+                        title={tpl.title}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => insertSafeHtml(tpl.html)}
+                        className="px-2 py-1 rounded text-xs font-medium border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 hover:bg-emerald-50 dark:hover:bg-emerald-950/60 hover:border-emerald-400 hover:text-emerald-700 dark:hover:text-emerald-300"
+                      >
+                        {tpl.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 mb-1">
+                    Simbol Matematika &amp; Sains
+                  </p>
+                  <div className="grid grid-cols-6 gap-1">
+                    {MATH_SYMBOLS.map((sym) => (
+                      <button
+                        key={sym}
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => insertSymbol(sym)}
+                        className="h-7 rounded text-sm font-medium text-slate-800 dark:text-slate-100 hover:bg-emerald-50 dark:hover:bg-emerald-950/60 hover:text-emerald-700 dark:hover:text-emerald-300"
+                      >
+                        {sym}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </div>
             )}
           </div>
@@ -338,7 +462,9 @@ export function RichTextEditor({
           {showPlaceholder && (
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute left-3.5 top-2.5 text-sm text-slate-400 dark:text-slate-500 select-none"
+              className={`pointer-events-none absolute text-sm text-slate-400 dark:text-slate-500 select-none ${
+                compact ? 'left-3 top-1.5' : 'left-3.5 top-2.5'
+              }`}
             >
               {placeholder}
             </span>
@@ -357,8 +483,10 @@ export function RichTextEditor({
               onBlur?.();
             }}
             onPaste={handlePaste}
-            style={{ minHeight: `${minHeight}px` }}
-            className="w-full px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 focus:outline-none overflow-y-auto max-h-80 [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 [&_blockquote]:border-l-3 [&_blockquote]:border-emerald-600/60 [&_blockquote]:pl-3 [&_blockquote]:italic [&_h3]:text-base [&_h3]:font-bold [&_pre]:bg-slate-100 dark:[&_pre]:bg-slate-800 [&_pre]:p-2 [&_pre]:rounded"
+            style={{ minHeight: `${effectiveMinHeight}px` }}
+            className={`w-full text-sm text-slate-900 dark:text-slate-100 focus:outline-none overflow-y-auto ${
+              compact ? 'px-3 py-1.5 max-h-40' : 'px-3.5 py-2.5 max-h-80'
+            } [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 [&_blockquote]:border-l-3 [&_blockquote]:border-emerald-600/60 [&_blockquote]:pl-3 [&_blockquote]:italic [&_h3]:text-base [&_h3]:font-bold [&_pre]:bg-slate-100 dark:[&_pre]:bg-slate-800 [&_pre]:p-2 [&_pre]:rounded [&_sub]:text-[0.75em] [&_sup]:text-[0.75em]`}
           />
         </div>
       </div>
@@ -371,3 +499,4 @@ export function RichTextEditor({
     </div>
   );
 }
+

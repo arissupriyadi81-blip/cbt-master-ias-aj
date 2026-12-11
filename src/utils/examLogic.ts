@@ -631,7 +631,11 @@ export function matchesScheduleForParticipant(
   schedule: Pick<ExamSchedule, 'unit' | 'target_classes'>,
   participant: Pick<Participant, 'unit' | 'class_name' | 'category'>,
 ): boolean {
-  if (normalizeTextAnswer(schedule.unit) !== normalizeTextAnswer(participant.unit)) {
+  const normScheduleUnit = normalizeTextAnswer(schedule.unit);
+  if (
+    normScheduleUnit !== 'semua unit' &&
+    normScheduleUnit !== normalizeTextAnswer(participant.unit)
+  ) {
     return false;
   }
   return matchesTargetClasses(

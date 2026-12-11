@@ -784,15 +784,16 @@ async function startServer() {
       const participants = db.participants.filter((p) =>
         effectiveUnit ? p.unit === effectiveUnit : true,
       );
+      const participantUnitMap = new Map(db.participants.map((p) => [p.id, p.unit]));
       const banks = db.question_banks.filter(
         (b) =>
-          (effectiveUnit ? b.unit === effectiveUnit : true) &&
+          (effectiveUnit ? b.unit === effectiveUnit || b.unit === 'Semua Unit' : true) &&
           (yearFilter && yearFilter !== 'Semua' ? b.academic_year_id === yearFilter : true) &&
           (semesterFilter && semesterFilter !== 'Semua' ? b.semester_id === semesterFilter : true),
       );
       const schedules = db.exam_schedules.filter(
         (s) =>
-          (effectiveUnit ? s.unit === effectiveUnit : true) &&
+          (effectiveUnit ? s.unit === effectiveUnit || s.unit === 'Semua Unit' : true) &&
           (yearFilter && yearFilter !== 'Semua' ? s.academic_year_id === yearFilter : true) &&
           (semesterFilter && semesterFilter !== 'Semua' ? s.semester_id === semesterFilter : true),
       );
@@ -803,8 +804,16 @@ async function startServer() {
           t.is_active &&
           new Date(t.expires_at).getTime() > Date.now(),
       );
-      const sessions = db.exam_sessions.filter((s) => scheduleIds.has(s.schedule_id));
-      const results = db.exam_results.filter((r) => scheduleIds.has(r.schedule_id));
+      const sessions = db.exam_sessions.filter(
+        (s) =>
+          scheduleIds.has(s.schedule_id) &&
+          (effectiveUnit ? participantUnitMap.get(s.participant_id) === effectiveUnit : true),
+      );
+      const results = db.exam_results.filter(
+        (r) =>
+          scheduleIds.has(r.schedule_id) &&
+          (effectiveUnit ? participantUnitMap.get(r.participant_id) === effectiveUnit : true),
+      );
 
       res.json({
         participants: participants.map(sanitizeParticipant),
@@ -1381,7 +1390,7 @@ async function startServer() {
       const db = loadDatabase();
       const userUnit = req.authUser!.unit;
       const banks = db.question_banks
-        .filter((b) => (userUnit === 'Semua Unit' ? true : b.unit === userUnit))
+        .filter((b) => (userUnit === 'Semua Unit' ? true : b.unit === userUnit || b.unit === 'Semua Unit'))
         .map((b) => ({
           ...b,
           question_count: db.questions.filter((q) => q.bank_id === b.id).length,
@@ -1729,11 +1738,14 @@ async function startServer() {
       const db = loadDatabase();
       const userUnit = req.authUser!.unit;
       const schedules = db.exam_schedules.filter((s) =>
-        userUnit === 'Semua Unit' ? true : s.unit === userUnit,
+        userUnit === 'Semua Unit' ? true : s.unit === userUnit || s.unit === 'Semua Unit',
       );
       res.json({
         schedules,
-        question_banks: db.question_banks,
+        question_banks: db.question_banks.map((b) => ({
+          ...b,
+          question_count: db.questions.filter((q) => q.bank_id === b.id).length,
+        })),
         academic_years: db.academic_years,
         semesters: db.semesters,
       });
@@ -1864,7 +1876,7 @@ async function startServer() {
       if (refreshExpiredAutoTokens(db)) saveDatabase(db);
       const userUnit = req.authUser!.unit;
       const allowedSchedules = db.exam_schedules.filter((s) =>
-        userUnit === 'Semua Unit' ? true : s.unit === userUnit,
+        userUnit === 'Semua Unit' ? true : s.unit === userUnit || s.unit === 'Semua Unit',
       );
       const scheduleIds = new Set(allowedSchedules.map((s) => s.id));
       res.json({
@@ -1994,7 +2006,7 @@ async function startServer() {
       const db = loadDatabase();
       const userUnit = req.authUser!.unit;
       const schedules = db.exam_schedules.filter((s) =>
-        userUnit === 'Semua Unit' ? true : s.unit === userUnit,
+        userUnit === 'Semua Unit' ? true : s.unit === userUnit || s.unit === 'Semua Unit',
       );
       const scheduleMap = new Map(schedules.map((s) => [s.id, s]));
       const participantMap = new Map(db.participants.map((p) => [p.id, sanitizeParticipant(p)]));
@@ -2099,9 +2111,22 @@ async function startServer() {
         res.status(404).json({ error: 'Sesi ujian tidak ditemukan.' });
         return;
       }
+      const nowIso = new Date().toISOString();
+      if (session.finished_at && session.started_at) {
+        const elapsedBeforeBlockMs = Math.max(
+          0,
+          new Date(session.finished_at).getTime() - new Date(session.started_at).getTime(),
+        );
+        session.started_at = new Date(Date.now() - elapsedBeforeBlockMs).toISOString();
+      } else if (!session.started_at) {
+        session.started_at = nowIso;
+      }
       session.status = 'sedang_ujian';
       session.violation_count = 0;
-      session.updated_at = new Date().toISOString();
+      session.finished_at = null;
+      session.last_active_at = nowIso;
+      session.updated_at = nowIso;
+      db.exam_results = db.exam_results.filter((r) => r.session_id !== session.id);
       appendAuditLog(
         db,
         req.authUser!,
@@ -2165,6 +2190,7 @@ async function startServer() {
       const participantMap = new Map(db.participants.map((p) => [p.id, sanitizeParticipant(p)]));
       const scheduleMap = new Map(db.exam_schedules.map((s) => [s.id, s]));
       const bankMap = new Map(db.question_banks.map((b) => [b.id, b]));
+      const sessionStatusMap = new Map(db.exam_sessions.map((ses) => [ses.id, ses.status]));
 
       const rows = db.exam_results
         .map((r) => {
@@ -2173,7 +2199,13 @@ async function startServer() {
           const bank = schedule ? bankMap.get(schedule.bank_id) : undefined;
           if (!participant || !schedule || !bank) return null;
           if (userUnit !== 'Semua Unit' && participant.unit !== userUnit) return null;
-          return { result: r, participant, schedule, bank };
+          return {
+            result: r,
+            session_status: sessionStatusMap.get(r.session_id),
+            participant,
+            schedule,
+            bank,
+          };
         })
         .filter((x): x is NonNullable<typeof x> => x !== null);
 
@@ -2198,7 +2230,11 @@ async function startServer() {
         res.status(404).json({ error: 'Jadwal ujian tidak ditemukan.' });
         return;
       }
-      if (req.authUser!.unit !== 'Semua Unit' && schedule.unit !== req.authUser!.unit) {
+      if (
+        req.authUser!.unit !== 'Semua Unit' &&
+        schedule.unit.trim().toLowerCase() !== 'semua unit' &&
+        schedule.unit !== req.authUser!.unit
+      ) {
         res.status(403).json({ error: 'Akses ditolak untuk unit ini.' });
         return;
       }
@@ -2546,7 +2582,11 @@ async function startServer() {
         res.status(404).json({ error: 'Jadwal ujian tidak ditemukan.' });
         return;
       }
-      if (schedule.unit.trim().toLowerCase() !== participant.unit.trim().toLowerCase()) {
+      const normScheduleUnit = schedule.unit.trim().toLowerCase();
+      if (
+        normScheduleUnit !== 'semua unit' &&
+        normScheduleUnit !== participant.unit.trim().toLowerCase()
+      ) {
         res.status(403).json({ error: 'Ujian ini tidak ditujukan untuk unit Anda.' });
         return;
       }

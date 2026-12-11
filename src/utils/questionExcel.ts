@@ -1,4 +1,5 @@
 import * as XLSX from 'xlsx';
+import { stripRichTextToPlain } from './richText';
 import type {
   DifficultyLevel,
   Question,
@@ -292,31 +293,33 @@ export function parseQuestionExcelRows(
 export function formatQuestionsForExcelExport(questions: Question[]): QuestionExcelExportRow[] {
   return questions.map((q, idx) => {
     const optByLabel = (label: string) =>
-      q.options.find((o) => o.label.toUpperCase() === label)?.option_text || '';
+      stripRichTextToPlain(
+        q.options.find((o) => o.label.toUpperCase() === label)?.option_text || '',
+      );
 
     const opsiA =
       q.question_type === 'benar_salah'
-        ? q.options[0]?.option_text || 'Benar'
+        ? stripRichTextToPlain(q.options[0]?.option_text || 'Benar')
         : q.question_type === 'menjodohkan'
           ? ''
-          : optByLabel('A') || q.options[0]?.option_text || '';
+          : optByLabel('A') || stripRichTextToPlain(q.options[0]?.option_text || '');
     const opsiB =
       q.question_type === 'benar_salah'
-        ? q.options[1]?.option_text || 'Salah'
+        ? stripRichTextToPlain(q.options[1]?.option_text || 'Salah')
         : q.question_type === 'menjodohkan'
           ? ''
-          : optByLabel('B') || q.options[1]?.option_text || '';
+          : optByLabel('B') || stripRichTextToPlain(q.options[1]?.option_text || '');
     const opsiC =
       q.question_type === 'pilihan_ganda' || q.question_type === 'pilihan_ganda_kompleks'
-        ? optByLabel('C') || q.options[2]?.option_text || ''
+        ? optByLabel('C') || stripRichTextToPlain(q.options[2]?.option_text || '')
         : '';
     const opsiD =
       q.question_type === 'pilihan_ganda' || q.question_type === 'pilihan_ganda_kompleks'
-        ? optByLabel('D') || q.options[3]?.option_text || ''
+        ? optByLabel('D') || stripRichTextToPlain(q.options[3]?.option_text || '')
         : '';
     const opsiE =
       q.question_type === 'pilihan_ganda' || q.question_type === 'pilihan_ganda_kompleks'
-        ? optByLabel('E') || q.options[4]?.option_text || ''
+        ? optByLabel('E') || stripRichTextToPlain(q.options[4]?.option_text || '')
         : '';
 
     let kunci = '';
@@ -324,7 +327,7 @@ export function formatQuestionsForExcelExport(questions: Question[]): QuestionEx
       kunci = q.correct_answer;
     } else if (q.question_type === 'benar_salah') {
       const correctOpt = q.options.find((o) => o.is_correct);
-      kunci = correctOpt?.label || correctOpt?.option_text || 'Benar';
+      kunci = correctOpt?.label || stripRichTextToPlain(correctOpt?.option_text) || 'Benar';
     } else if (q.question_type === 'pilihan_ganda' || q.question_type === 'pilihan_ganda_kompleks') {
       kunci = q.options
         .filter((o) => o.is_correct)
@@ -335,7 +338,10 @@ export function formatQuestionsForExcelExport(questions: Question[]): QuestionEx
     const pasangan =
       q.question_type === 'menjodohkan'
         ? q.options
-            .map((o) => `${o.option_text}=${o.match_target || ''}`)
+            .map(
+              (o) =>
+                `${stripRichTextToPlain(o.option_text)}=${stripRichTextToPlain(o.match_target || '')}`,
+            )
             .filter((s) => s !== '=')
             .join(' | ')
         : '';
@@ -343,7 +349,7 @@ export function formatQuestionsForExcelExport(questions: Question[]): QuestionEx
     return {
       no: idx + 1,
       jenis_soal: q.question_type,
-      pertanyaan: q.prompt,
+      pertanyaan: stripRichTextToPlain(q.prompt),
       opsi_a: opsiA,
       opsi_b: opsiB,
       opsi_c: opsiC,
@@ -353,7 +359,7 @@ export function formatQuestionsForExcelExport(questions: Question[]): QuestionEx
       pasangan_menjodohkan: pasangan,
       bobot: q.weight,
       tingkat_kesulitan: q.difficulty,
-      pembahasan: q.explanation || '',
+      pembahasan: stripRichTextToPlain(q.explanation || ''),
       url_media: q.media_url || '',
     };
   });

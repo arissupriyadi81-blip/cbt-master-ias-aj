@@ -160,3 +160,16 @@ test('SUPABASE_SCHEMA_SQL UPDATE and DELETE statements always include a WHERE cl
     }
   }
 });
+
+test('SUPABASE_SCHEMA_SQL supports Semua Unit bank/schedule access and full unblock_session cleanup', () => {
+  assert.match(
+    SUPABASE_SCHEMA_SQL,
+    /CHECK\s*\(unit\s+IN\s*\('Pra Dasar',\s*'SD',\s*'SMP',\s*'SMA',\s*'Semua Unit'\)\)/,
+  );
+  assert.match(SUPABASE_SCHEMA_SQL, /DROP CONSTRAINT IF EXISTS question_banks_unit_check/);
+  assert.match(SUPABASE_SCHEMA_SQL, /DROP CONSTRAINT IF EXISTS exam_schedules_unit_check/);
+  assert.match(SUPABASE_SCHEMA_SQL, /LOWER\(TRIM\(s\.unit\)\)\s*=\s*'semua unit'/i);
+  assert.match(SUPABASE_SCHEMA_SQL, /LOWER\(TRIM\(v_sch\.unit\)\)\s*<>\s*'semua unit'/i);
+  assert.match(SUPABASE_SCHEMA_SQL, /finished_at\s*=\s*NULL/);
+  assert.match(SUPABASE_SCHEMA_SQL, /DELETE FROM public\.exam_results WHERE session_id = v_id/);
+});

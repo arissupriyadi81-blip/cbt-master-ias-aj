@@ -77,6 +77,24 @@ test('formatParticipantAnswerText and formatCorrectKeyText render readable outpu
     'Proses tumbuhan membuat makanan',
   );
   assert.equal(formatCorrectKeyText(baseItems[1]), 'klorofil / cahaya');
+
+  const formulaItem: SessionReviewItem = {
+    question_id: 'q-chem',
+    number: 4,
+    question_type: 'pilihan_ganda',
+    prompt: '<p>Rumus kimia air adalah...</p>',
+    weight: 10,
+    options: [
+      { id: 'oc1', label: 'A', option_text: '<p>H<sub>2</sub>O</p>', is_correct: true },
+      { id: 'oc2', label: 'B', option_text: '<p>CO<sub>2</sub></p>', is_correct: false },
+    ],
+    answer_value: 'oc1',
+    is_flagged: false,
+    is_correct: true,
+    points_earned: 10,
+  };
+  assert.equal(formatParticipantAnswerText(formulaItem), 'A. H2O');
+  assert.equal(formatCorrectKeyText(formulaItem), 'A. H2O');
 });
 
 test('sanitizeReviewForParticipant hides results when show_results=false and hides keys when show_explanation=false', () => {

@@ -108,7 +108,7 @@ CREATE TABLE IF NOT EXISTS public.question_banks (
   name TEXT NOT NULL,
   exam_title TEXT NOT NULL,
   description TEXT NOT NULL DEFAULT '',
-  unit TEXT NOT NULL CHECK (unit IN ('Pra Dasar', 'SD', 'SMP', 'SMA')),
+  unit TEXT NOT NULL CHECK (unit IN ('Pra Dasar', 'SD', 'SMP', 'SMA', 'Semua Unit')),
   subject TEXT NOT NULL,
   class_name TEXT NOT NULL,
   academic_year_id UUID REFERENCES public.academic_years(id) ON DELETE SET NULL,
@@ -158,7 +158,7 @@ CREATE TABLE IF NOT EXISTS public.exam_schedules (
   name TEXT NOT NULL,
   bank_id UUID NOT NULL REFERENCES public.question_banks(id) ON DELETE RESTRICT,
   exam_type TEXT NOT NULL DEFAULT 'Ujian Tengah Semester',
-  unit TEXT NOT NULL CHECK (unit IN ('Pra Dasar', 'SD', 'SMP', 'SMA')),
+  unit TEXT NOT NULL CHECK (unit IN ('Pra Dasar', 'SD', 'SMP', 'SMA', 'Semua Unit')),
   target_classes JSONB NOT NULL DEFAULT '[]'::jsonb,
   academic_year_id UUID REFERENCES public.academic_years(id) ON DELETE SET NULL,
   semester_id UUID REFERENCES public.semesters(id) ON DELETE SET NULL,
@@ -181,6 +181,19 @@ CREATE TABLE IF NOT EXISTS public.exam_schedules (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- Migrasi idempoten agar constraint unit bank soal & jadwal mendukung 'Semua Unit'
+DO $$
+BEGIN
+  ALTER TABLE public.question_banks DROP CONSTRAINT IF EXISTS question_banks_unit_check;
+  ALTER TABLE public.question_banks ADD CONSTRAINT question_banks_unit_check
+    CHECK (unit IN ('Pra Dasar', 'SD', 'SMP', 'SMA', 'Semua Unit'));
+  ALTER TABLE public.exam_schedules DROP CONSTRAINT IF EXISTS exam_schedules_unit_check;
+  ALTER TABLE public.exam_schedules ADD CONSTRAINT exam_schedules_unit_check
+    CHECK (unit IN ('Pra Dasar', 'SD', 'SMP', 'SMA', 'Semua Unit'));
+EXCEPTION WHEN OTHERS THEN
+  NULL;
+END $$;
 
 -- 11. Tabel Token Ujian (exam_tokens)
 CREATE TABLE IF NOT EXISTS public.exam_tokens (
@@ -503,7 +516,7 @@ CREATE POLICY "Staff manage question banks" ON public.question_banks FOR ALL
   USING (
     public.current_staff_role() = 'administrator'
     OR (public.current_staff_role() = 'operator'
-        AND (public.current_staff_unit() = 'Semua Unit' OR unit = public.current_staff_unit()))
+        AND (public.current_staff_unit() = 'Semua Unit' OR unit = 'Semua Unit' OR unit = public.current_staff_unit()))
   );
 DROP POLICY IF EXISTS "Staff manage questions" ON public.questions;
 CREATE POLICY "Staff manage questions" ON public.questions FOR ALL
@@ -521,7 +534,9 @@ CREATE POLICY "Student read unit schedules" ON public.exam_schedules FOR SELECT
   USING (
     EXISTS (
       SELECT 1 FROM public.participants p
-      WHERE p.auth_user_id = auth.uid() AND p.unit = exam_schedules.unit AND p.is_active = TRUE
+      WHERE p.auth_user_id = auth.uid()
+        AND (LOWER(TRIM(exam_schedules.unit)) = 'semua unit' OR LOWER(TRIM(p.unit)) = LOWER(TRIM(exam_schedules.unit)))
+        AND p.is_active = TRUE
     )
   );
 
@@ -1307,7 +1322,7 @@ BEGIN
       'question_banks', COALESCE((
         SELECT jsonb_agg(to_jsonb(b) ORDER BY b.created_at DESC)
         FROM public.question_banks b
-        WHERE (v_unit_filter IS NULL OR b.unit = v_unit_filter)
+        WHERE (v_unit_filter IS NULL OR b.unit = v_unit_filter OR b.unit = 'Semua Unit')
           AND (v_year_filter IS NULL OR b.academic_year_id::text = v_year_filter)
           AND (v_sem_filter IS NULL OR b.semester_id::text = v_sem_filter)
       ), '[]'::jsonb),
@@ -1318,7 +1333,7 @@ BEGIN
           'end_time', to_char(s.end_time, 'HH24:MI')
         )) ORDER BY s.created_at DESC)
         FROM public.exam_schedules s
-        WHERE (v_unit_filter IS NULL OR s.unit = v_unit_filter)
+        WHERE (v_unit_filter IS NULL OR s.unit = v_unit_filter OR s.unit = 'Semua Unit')
           AND (v_year_filter IS NULL OR s.academic_year_id::text = v_year_filter)
           AND (v_sem_filter IS NULL OR s.semester_id::text = v_sem_filter)
       ), '[]'::jsonb),
@@ -1326,7 +1341,7 @@ BEGIN
         SELECT COUNT(*) FROM public.exam_tokens t
         JOIN public.exam_schedules s ON s.id = t.schedule_id
         WHERE t.is_active = TRUE AND t.expires_at > NOW()
-          AND (v_unit_filter IS NULL OR s.unit = v_unit_filter)
+          AND (v_unit_filter IS NULL OR s.unit = v_unit_filter OR s.unit = 'Semua Unit')
           AND (v_year_filter IS NULL OR s.academic_year_id::text = v_year_filter)
           AND (v_sem_filter IS NULL OR s.semester_id::text = v_sem_filter)
       ),
@@ -1334,7 +1349,8 @@ BEGIN
         SELECT jsonb_agg(to_jsonb(ses) ORDER BY ses.created_at DESC)
         FROM public.exam_sessions ses
         JOIN public.exam_schedules s ON s.id = ses.schedule_id
-        WHERE (v_unit_filter IS NULL OR s.unit = v_unit_filter)
+        JOIN public.participants p ON p.id = ses.participant_id
+        WHERE (v_unit_filter IS NULL OR p.unit = v_unit_filter)
           AND (v_year_filter IS NULL OR s.academic_year_id::text = v_year_filter)
           AND (v_sem_filter IS NULL OR s.semester_id::text = v_sem_filter)
       ), '[]'::jsonb),
@@ -1342,7 +1358,8 @@ BEGIN
         SELECT jsonb_agg(to_jsonb(r) ORDER BY r.created_at DESC)
         FROM public.exam_results r
         JOIN public.exam_schedules s ON s.id = r.schedule_id
-        WHERE (v_unit_filter IS NULL OR s.unit = v_unit_filter)
+        JOIN public.participants p ON p.id = r.participant_id
+        WHERE (v_unit_filter IS NULL OR p.unit = v_unit_filter)
           AND (v_year_filter IS NULL OR s.academic_year_id::text = v_year_filter)
           AND (v_sem_filter IS NULL OR s.semester_id::text = v_sem_filter)
       ), '[]'::jsonb),
@@ -1987,7 +2004,14 @@ BEGIN
         )) ORDER BY s.created_at DESC)
         FROM public.exam_schedules s
       ), '[]'::jsonb),
-      'question_banks', COALESCE((SELECT jsonb_agg(to_jsonb(b) ORDER BY b.created_at DESC) FROM public.question_banks b), '[]'::jsonb),
+      'question_banks', COALESCE((
+        SELECT jsonb_agg(
+          (to_jsonb(b) || jsonb_build_object(
+            'question_count', (SELECT COUNT(*) FROM public.questions q WHERE q.bank_id = b.id)
+          )) ORDER BY b.created_at DESC
+        )
+        FROM public.question_banks b
+      ), '[]'::jsonb),
       'academic_years', COALESCE((SELECT jsonb_agg(to_jsonb(ay) ORDER BY ay.created_at DESC) FROM public.academic_years ay), '[]'::jsonb),
       'semesters', COALESCE((SELECT jsonb_agg(to_jsonb(sem) ORDER BY sem.created_at ASC) FROM public.semesters sem), '[]'::jsonb)
     );
@@ -2260,11 +2284,25 @@ BEGIN
   ELSIF p_action = 'unblock_session' THEN
     IF v_actor_role NOT IN ('administrator', 'operator') THEN RAISE EXCEPTION '403:Akses ditolak.'; END IF;
     v_id := (p_payload->>'sessionId')::uuid;
+    SELECT * INTO v_sess FROM public.exam_sessions WHERE id = v_id;
+    IF NOT FOUND THEN RAISE EXCEPTION '404:Sesi ujian tidak ditemukan.'; END IF;
+
+    DELETE FROM public.exam_results WHERE session_id = v_id;
+
     UPDATE public.exam_sessions
-    SET status = 'sedang_ujian', violation_count = 0, updated_at = v_now
+    SET
+      status = 'sedang_ujian',
+      violation_count = 0,
+      started_at = CASE
+        WHEN v_sess.finished_at IS NOT NULL AND v_sess.started_at IS NOT NULL
+          THEN v_now - (v_sess.finished_at - v_sess.started_at)
+        ELSE COALESCE(v_sess.started_at, v_now)
+      END,
+      finished_at = NULL,
+      last_active_at = v_now,
+      updated_at = v_now
     WHERE id = v_id
     RETURNING * INTO v_sess;
-    IF NOT FOUND THEN RAISE EXCEPTION '404:Sesi ujian tidak ditemukan.'; END IF;
 
     INSERT INTO public.audit_logs (actor_id, actor_name, actor_role, action, target_type, target_id, details)
     VALUES (v_actor_id, v_actor_name, v_actor_role, 'UNBLOCK_PARTICIPANT', 'exam_session', v_id::text,
@@ -2299,6 +2337,7 @@ BEGIN
       'rows', COALESCE((
         SELECT jsonb_agg(jsonb_build_object(
           'result', to_jsonb(r),
+          'session_status', (SELECT ses.status FROM public.exam_sessions ses WHERE ses.id = r.session_id),
           'participant', jsonb_build_object(
             'id', p.id, 'full_name', p.full_name, 'participant_code', p.participant_code,
             'unit', p.unit, 'class_name', p.class_name, 'category', p.category,
@@ -2443,7 +2482,9 @@ BEGIN
     v_id := (p_payload->>'scheduleId')::uuid;
     SELECT * INTO v_sch FROM public.exam_schedules WHERE id = v_id;
     IF NOT FOUND THEN RAISE EXCEPTION '404:Jadwal ujian tidak ditemukan.'; END IF;
-    IF v_actor_unit <> 'Semua Unit' AND LOWER(TRIM(v_sch.unit)) <> LOWER(TRIM(v_actor_unit)) THEN
+    IF v_actor_unit <> 'Semua Unit'
+       AND LOWER(TRIM(v_sch.unit)) <> 'semua unit'
+       AND LOWER(TRIM(v_sch.unit)) <> LOWER(TRIM(v_actor_unit)) THEN
       RAISE EXCEPTION '403:Akses ditolak untuk unit ini.';
     END IF;
     SELECT * INTO v_src_bank FROM public.question_banks WHERE id = v_sch.bank_id;
@@ -2833,7 +2874,7 @@ BEGIN
           ) ELSE NULL END
         ) ORDER BY s.exam_date DESC, s.start_time DESC)
         FROM public.exam_schedules s
-        WHERE LOWER(TRIM(s.unit)) = LOWER(TRIM(v_part.unit))
+        WHERE (LOWER(TRIM(s.unit)) = 'semua unit' OR LOWER(TRIM(s.unit)) = LOWER(TRIM(v_part.unit)))
           AND s.status IN ('terjadwal', 'berlangsung', 'selesai')
           AND public.app_matches_target_classes(s.target_classes, v_part.class_name, v_part.category)
       ), '[]'::jsonb)
@@ -2845,7 +2886,9 @@ BEGIN
     v_id := (p_payload->>'scheduleId')::uuid;
     SELECT * INTO v_sch FROM public.exam_schedules WHERE id = v_id;
     IF NOT FOUND THEN RAISE EXCEPTION '404:Jadwal ujian tidak ditemukan.'; END IF;
-    IF LOWER(TRIM(v_sch.unit)) <> LOWER(TRIM(v_part.unit)) THEN RAISE EXCEPTION '403:Ujian ini tidak ditujukan untuk unit Anda.'; END IF;
+    IF LOWER(TRIM(v_sch.unit)) <> 'semua unit' AND LOWER(TRIM(v_sch.unit)) <> LOWER(TRIM(v_part.unit)) THEN
+      RAISE EXCEPTION '403:Ujian ini tidak ditujukan untuk unit Anda.';
+    END IF;
     IF NOT public.app_matches_target_classes(v_sch.target_classes, v_part.class_name, v_part.category) THEN RAISE EXCEPTION '403:Jadwal ujian ini tidak ditujukan untuk kelas Anda.'; END IF;
     IF v_sch.status IN ('selesai', 'arsip', 'draft') THEN RAISE EXCEPTION '400:Ujian belum dimulai atau telah berakhir.'; END IF;
 

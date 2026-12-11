@@ -711,11 +711,11 @@ export function StudentExamPage() {
                           }
                           className="mt-1"
                         />
-                        <span className="text-sm text-slate-800 dark:text-slate-200">
+                        <span className="text-sm text-slate-800 dark:text-slate-200 inline-flex items-start gap-2">
                           {currentQuestion.question_type === 'pilihan_ganda' && (
-                            <strong className="mr-2">{displayLabel}.</strong>
+                            <strong className="shrink-0">{displayLabel}.</strong>
                           )}
-                          {opt.option_text}
+                          <RichTextContent inline html={opt.option_text} />
                         </span>
                       </label>
                     );
@@ -752,9 +752,9 @@ export function StudentExamPage() {
                           }}
                           className="mt-1"
                         />
-                        <span className="text-sm text-slate-800 dark:text-slate-200">
-                          <strong className="mr-2">{displayLabel}.</strong>
-                          {opt.option_text}
+                        <span className="text-sm text-slate-800 dark:text-slate-200 inline-flex items-start gap-2">
+                          <strong className="shrink-0">{displayLabel}.</strong>
+                          <RichTextContent inline html={opt.option_text} />
                         </span>
                       </label>
                     );

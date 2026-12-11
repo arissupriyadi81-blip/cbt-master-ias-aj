@@ -114,16 +114,15 @@ export function formatParticipantAnswerText(item: SessionReviewItem): string {
   if (item.question_type === 'pilihan_ganda' || item.question_type === 'benar_salah') {
     const opt = item.options.find((o) => o.id === val);
     if (!opt) return String(val);
-    return item.question_type === 'benar_salah'
-      ? opt.option_text
-      : `${opt.label}. ${opt.option_text}`;
+    const optPlain = stripRichTextToPlain(opt.option_text);
+    return item.question_type === 'benar_salah' ? optPlain : `${opt.label}. ${optPlain}`;
   }
 
   if (item.question_type === 'pilihan_ganda_kompleks') {
     const ids = Array.isArray(val) ? val : [];
     const matched = item.options
       .filter((o) => ids.includes(o.id))
-      .map((o) => `${o.label}. ${o.option_text}`);
+      .map((o) => `${o.label}. ${stripRichTextToPlain(o.option_text)}`);
     return matched.length > 0 ? matched.join('; ') : 'Belum dijawab';
   }
 
@@ -133,7 +132,7 @@ export function formatParticipantAnswerText(item: SessionReviewItem): string {
         ? (val as Record<string, string>)
         : {};
     const formatted = item.options.map(
-      (o) => `${o.option_text} → ${pairs[o.id] || '(kosong)'}`,
+      (o) => `${stripRichTextToPlain(o.option_text)} → ${stripRichTextToPlain(pairs[o.id] || '(kosong)')}`,
     );
     return formatted.join(' | ');
   }
@@ -151,20 +150,32 @@ export function formatParticipantAnswerText(item: SessionReviewItem): string {
 export function formatCorrectKeyText(item: SessionReviewItem): string {
   if (item.question_type === 'pilihan_ganda' || item.question_type === 'benar_salah') {
     const correct = item.options.filter((o) => o.is_correct);
-    return correct
-      .map((o) =>
-        item.question_type === 'benar_salah' ? o.option_text : `${o.label}. ${o.option_text}`,
-      )
-      .join(', ') || '-';
+    return (
+      correct
+        .map((o) => {
+          const optPlain = stripRichTextToPlain(o.option_text);
+          return item.question_type === 'benar_salah' ? optPlain : `${o.label}. ${optPlain}`;
+        })
+        .join(', ') || '-'
+    );
   }
 
   if (item.question_type === 'pilihan_ganda_kompleks') {
     const correct = item.options.filter((o) => o.is_correct);
-    return correct.map((o) => `${o.label}. ${o.option_text}`).join('; ') || '-';
+    return (
+      correct.map((o) => `${o.label}. ${stripRichTextToPlain(o.option_text)}`).join('; ') || '-'
+    );
   }
 
   if (item.question_type === 'menjodohkan') {
-    return item.options.map((o) => `${o.option_text} → ${o.match_target || '-'}`).join(' | ') || '-';
+    return (
+      item.options
+        .map(
+          (o) =>
+            `${stripRichTextToPlain(o.option_text)} → ${stripRichTextToPlain(o.match_target || '-')}`,
+        )
+        .join(' | ') || '-'
+    );
   }
 
   if (typeof item.correct_answer === 'string' && item.correct_answer.trim() !== '') {

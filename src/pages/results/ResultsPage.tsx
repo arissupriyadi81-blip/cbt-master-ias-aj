@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import * as XLSX from 'xlsx';
-import { Award, BarChart3, Download, Eye, Printer, TrendingDown, TrendingUp, Users } from 'lucide-react';
+import { Award, BarChart3, Download, Eye, Printer, RotateCcw, TrendingDown, TrendingUp, Users } from 'lucide-react';
 import {
   Bar,
   BarChart,
@@ -12,6 +12,7 @@ import {
 } from 'recharts';
 import { StatCard } from '../../components/common/StatCard';
 import { DataTable, type TableColumn } from '../../components/common/DataTable';
+import { ConfirmDialog } from '../../components/common/ConfirmDialog';
 import { SessionReviewModal } from '../../components/results/SessionReviewModal';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
@@ -56,6 +57,8 @@ export function ResultsPage() {
   const [reviewData, setReviewData] = useState<SessionReviewData | null>(null);
   const [reviewLoading, setReviewLoading] = useState(false);
   const [reviewError, setReviewError] = useState<string | null>(null);
+  const [retakeTarget, setRetakeTarget] = useState<ResultRow | null>(null);
+  const [retakeLoading, setRetakeLoading] = useState(false);
 
   const [analysisScheduleId, setAnalysisScheduleId] = useState('');
   const [analysisData, setAnalysisData] = useState<{
@@ -145,6 +148,32 @@ export function ResultsPage() {
       );
     } finally {
       setReviewLoading(false);
+    }
+  };
+
+  const handleConfirmRetake = async () => {
+    if (!retakeTarget) return;
+    setRetakeLoading(true);
+    try {
+      await apiFetch(`/api/monitoring/sessions/${retakeTarget.result.session_id}/reset`, {
+        method: 'POST',
+      });
+      showToast(
+        `Sesi diblokir ${retakeTarget.participant.full_name} dibuka kembali untuk ujian ulang.`,
+        'success',
+      );
+      setRetakeTarget(null);
+      await fetchResults();
+      if (analysisScheduleId) {
+        fetchItemAnalysis(analysisScheduleId);
+      }
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Gagal membuka ulang sesi ujian.',
+        'error',
+      );
+    } finally {
+      setRetakeLoading(false);
     }
   };
 
@@ -281,15 +310,22 @@ export function ResultsPage() {
       key: 'passed',
       header: 'Ketuntasan',
       render: (r) => (
-        <span
-          className={`text-xs font-semibold ${
-            r.result.is_passed
-              ? 'text-emerald-700 dark:text-emerald-400'
-              : 'text-red-600 dark:text-red-400'
-          }`}
-        >
-          {r.result.is_passed ? 'Tuntas' : 'Belum Tuntas'}
-        </span>
+        <div>
+          <span
+            className={`text-xs font-semibold ${
+              r.result.is_passed
+                ? 'text-emerald-700 dark:text-emerald-400'
+                : 'text-red-600 dark:text-red-400'
+            }`}
+          >
+            {r.result.is_passed ? 'Tuntas' : 'Belum Tuntas'}
+          </span>
+          {r.session_status === 'diblokir' && (
+            <p className="text-[11px] font-medium text-amber-700 dark:text-amber-400">
+              Diblokir (3x Pelanggaran)
+            </p>
+          )}
+        </div>
       ),
     },
     {
@@ -309,14 +345,28 @@ export function ResultsPage() {
       header: 'Aksi',
       align: 'right',
       render: (r) => (
-        <button
-          type="button"
-          onClick={() => handleOpenSessionReview(r.result.session_id)}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-emerald-600 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 transition-colors"
-        >
-          <Eye className="w-3.5 h-3.5" />
-          <span>Rekap</span>
-        </button>
+        <div className="flex items-center justify-end gap-1.5">
+          <button
+            type="button"
+            onClick={() => handleOpenSessionReview(r.result.session_id)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-emerald-600 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 transition-colors"
+          >
+            <Eye className="w-3.5 h-3.5" />
+            <span>Rekap</span>
+          </button>
+          {r.session_status === 'diblokir' &&
+            (user?.role === 'administrator' || user?.role === 'operator') && (
+              <button
+                type="button"
+                onClick={() => setRetakeTarget(r)}
+                title="Buka kembali untuk ujian ulang"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-sky-600 text-sky-700 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-950/30 transition-colors whitespace-nowrap"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Ujian Ulang</span>
+              </button>
+            )}
+        </div>
       ),
     },
   ];
@@ -750,6 +800,21 @@ export function ResultsPage() {
         loading={reviewLoading}
         error={reviewError}
         mode="admin"
+      />
+
+      <ConfirmDialog
+        open={Boolean(retakeTarget)}
+        onClose={() => setRetakeTarget(null)}
+        onConfirm={handleConfirmRetake}
+        loading={retakeLoading}
+        variant="primary"
+        title="Buka Ujian Ulang Peserta Diblokir"
+        description={
+          retakeTarget
+            ? `Sesi ${retakeTarget.participant.full_name} pada "${retakeTarget.schedule.name}" dihentikan karena batas pelanggaran. Hapus sesi & hasil sementara agar peserta dapat mengikuti ujian ulang dari awal?`
+            : ''
+        }
+        confirmLabel="Ya, Buka Ujian Ulang"
       />
     </div>
   );

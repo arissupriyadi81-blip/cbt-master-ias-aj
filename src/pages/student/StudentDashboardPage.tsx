@@ -349,6 +349,14 @@ export function StudentDashboardPage() {
                             {card.latest_result
                               ? new Date(card.latest_result.finished_at).toLocaleString('id-ID')
                               : '-'}
+                            {card.is_blocked ? (
+                              <>
+                                {' '}
+                                <span className="font-semibold text-amber-700 dark:text-amber-400">
+                                  (Terhenti Batas Pelanggaran)
+                                </span>
+                              </>
+                            ) : null}
                           </p>
                         </div>
                         {card.latest_result && (

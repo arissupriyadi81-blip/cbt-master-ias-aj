@@ -226,6 +226,34 @@ test('matchesScheduleForParticipant matches unit, wildcards, guru, and case/pref
   assert.equal(matchesTargetClasses(['6A'], '6B', 'Siswa'), false);
   assert.equal(matchesTargetClasses(['6A'], '', 'Guru'), false);
   assert.equal(matchesTargetClasses(['Guru'], '', 'Guru'), true);
+
+  // "Semua Unit" matches participants from Pra Dasar, SD, SMP, SMA, and Guru
+  const allUnitsSchedule = { unit: 'Semua Unit' as const, target_classes: [] };
+  assert.equal(
+    matchesScheduleForParticipant(allUnitsSchedule, { unit: 'Pra Dasar', class_name: 'TK-A', category: 'Siswa' }),
+    true,
+  );
+  assert.equal(
+    matchesScheduleForParticipant(allUnitsSchedule, { unit: 'SD', class_name: '6A', category: 'Siswa' }),
+    true,
+  );
+  assert.equal(
+    matchesScheduleForParticipant(allUnitsSchedule, { unit: 'SMP', class_name: '8B', category: 'Siswa' }),
+    true,
+  );
+  assert.equal(
+    matchesScheduleForParticipant(allUnitsSchedule, { unit: 'SMA', class_name: '', category: 'Guru' }),
+    true,
+  );
+  const allUnitsSpecificClass = { unit: 'Semua Unit' as const, target_classes: ['6A', '7A'] };
+  assert.equal(
+    matchesScheduleForParticipant(allUnitsSpecificClass, { unit: 'SD', class_name: '6A', category: 'Siswa' }),
+    true,
+  );
+  assert.equal(
+    matchesScheduleForParticipant(allUnitsSpecificClass, { unit: 'SMA', class_name: '10A', category: 'Siswa' }),
+    false,
+  );
 });
 
 test('relabelShuffledOptions keeps A-E positional labels fixed while shuffled option ids/texts move', () => {

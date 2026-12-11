@@ -2,6 +2,10 @@ export type EducationUnit = 'Pra Dasar' | 'SD' | 'SMP' | 'SMA';
 
 export const EDUCATION_UNITS: EducationUnit[] = ['Pra Dasar', 'SD', 'SMP', 'SMA'];
 
+export type BankEducationUnit = EducationUnit | 'Semua Unit';
+
+export const BANK_EDUCATION_UNITS: BankEducationUnit[] = [...EDUCATION_UNITS, 'Semua Unit'];
+
 export type StaffRole = 'administrator' | 'operator';
 
 export type UserRole = StaffRole | 'peserta';
@@ -115,7 +119,7 @@ export interface QuestionBank {
   name: string;
   exam_title: string;
   description: string;
-  unit: EducationUnit;
+  unit: BankEducationUnit;
   subject: string;
   class_name: string;
   academic_year_id: string;
@@ -169,7 +173,7 @@ export interface ExamSchedule {
   name: string;
   bank_id: string;
   exam_type: string;
-  unit: EducationUnit;
+  unit: BankEducationUnit;
   target_classes: string[];
   academic_year_id: string;
   semester_id: string;
@@ -309,6 +313,7 @@ export interface ResultRow {
   participant: Participant;
   schedule: ExamSchedule;
   bank: QuestionBank;
+  session_status?: ExamSessionStatus;
 }
 
 export interface SessionReviewOption {

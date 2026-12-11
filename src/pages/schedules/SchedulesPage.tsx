@@ -8,9 +8,9 @@ import { useToast } from '../../contexts/ToastContext';
 import { apiFetch } from '../../services/api';
 import { matchesScheduleForParticipant } from '../../utils/examLogic';
 import {
-  EDUCATION_UNITS,
+  BANK_EDUCATION_UNITS,
   type AcademicYear,
-  type EducationUnit,
+  type BankEducationUnit,
   type ExamSchedule,
   type ExamScheduleStatus,
   type Participant,
@@ -40,7 +40,7 @@ export function SchedulesPage() {
     name: '',
     bank_id: '',
     exam_type: 'Penilaian Akhir Semester',
-    unit: 'SD' as EducationUnit,
+    unit: 'SD' as BankEducationUnit,
     target_classes_text: '',
     academic_year_id: '',
     semester_id: '',
@@ -112,7 +112,11 @@ export function SchedulesPage() {
   const availableUnitClasses = useMemo(() => {
     const classes = new Set<string>();
     for (const p of participants) {
-      if (p.is_active && p.unit === formState.unit && p.class_name?.trim()) {
+      if (
+        p.is_active &&
+        (formState.unit === 'Semua Unit' || p.unit === formState.unit) &&
+        p.class_name?.trim()
+      ) {
         classes.add(p.class_name.trim());
       }
     }
@@ -316,7 +320,9 @@ export function SchedulesPage() {
         const matchCount = participants.filter(
           (p) => p.is_active && matchesScheduleForParticipant(s, p),
         ).length;
-        const hasUnitMismatch = Boolean(bank && bank.unit !== s.unit);
+        const hasUnitMismatch = Boolean(
+          bank && bank.unit !== 'Semua Unit' && s.unit !== 'Semua Unit' && bank.unit !== s.unit,
+        );
         const hasZeroQuestions = Boolean(bank && (bank.question_count ?? 0) === 0);
         return (
           <div className="text-xs space-y-0.5">
@@ -457,10 +463,10 @@ export function SchedulesPage() {
               onChange={(e) => setUnitFilter(e.target.value)}
               className="px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
             >
-              <option value="Semua">Semua Unit</option>
-              {EDUCATION_UNITS.map((u) => (
+              <option value="Semua">Filter: Semua Unit</option>
+              {BANK_EDUCATION_UNITS.map((u) => (
                 <option key={u} value={u}>
-                  {u}
+                  {u === 'Semua Unit' ? 'Lintas Unit (Semua Unit)' : u}
                 </option>
               ))}
             </select>
@@ -526,13 +532,15 @@ export function SchedulesPage() {
               <select
                 value={formState.unit}
                 onChange={(e) =>
-                  setFormState({ ...formState, unit: e.target.value as EducationUnit })
+                  setFormState({ ...formState, unit: e.target.value as BankEducationUnit })
                 }
                 className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               >
-                {EDUCATION_UNITS.map((u) => (
+                {BANK_EDUCATION_UNITS.map((u) => (
                   <option key={u} value={u}>
-                    {u}
+                    {u === 'Semua Unit'
+                      ? 'Semua Unit (Lintas Unit: Pra Dasar, SD, SMP, SMA)'
+                      : u}
                   </option>
                 ))}
               </select>
@@ -685,46 +693,64 @@ export function SchedulesPage() {
           </div>
 
           {/* Live Participant Visibility Check */}
-          <div
-            className={`p-3 rounded-lg border text-xs flex items-start gap-2.5 ${
+          {(() => {
+            const selectedBankUnit = formState.bank_id
+              ? bankMap.get(formState.bank_id)?.unit
+              : undefined;
+            const modalUnitMismatch = Boolean(
+              selectedBankUnit &&
+                selectedBankUnit !== 'Semua Unit' &&
+                formState.unit !== 'Semua Unit' &&
+                selectedBankUnit !== formState.unit,
+            );
+            const hasWarning =
               formState.status === 'draft' ||
               (participants.length > 0 && matchingModalParticipants.length === 0) ||
-              (formState.bank_id && bankMap.get(formState.bank_id)?.unit !== formState.unit)
-                ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200'
-                : 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-900 text-emerald-900 dark:text-emerald-200'
-            }`}
-          >
-            {formState.status === 'draft' ||
-            (participants.length > 0 && matchingModalParticipants.length === 0) ||
-            (formState.bank_id && bankMap.get(formState.bank_id)?.unit !== formState.unit) ? (
-              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-            ) : (
-              <Users className="w-4 h-4 shrink-0 mt-0.5" />
-            )}
-            <div className="space-y-0.5">
-              {formState.status === 'draft' ? (
-                <p className="font-semibold">
-                  Status masih Draft — ujian belum akan muncul di akun peserta sampai diubah ke Terjadwal atau Berlangsung.
-                </p>
-              ) : (
-                <p className="font-semibold">
-                  {participants.length > 0
-                    ? `Jadwal ini cocok untuk ${matchingModalParticipants.length} peserta aktif di unit ${formState.unit}${parsedTargetClasses.length ? ` (kelas: ${parsedTargetClasses.join(', ')})` : ' (Semua Kelas & Guru)'}.`
-                    : `Jadwal akan tampil untuk peserta unit ${formState.unit}${parsedTargetClasses.length ? ` (kelas: ${parsedTargetClasses.join(', ')})` : ' (Semua Kelas & Guru)'}.`}
-                </p>
-              )}
-              {formState.bank_id && bankMap.get(formState.bank_id)?.unit !== formState.unit && (
-                <p>
-                  Perhatian: Unit jadwal ({formState.unit}) berbeda dengan unit Bank Soal ({bankMap.get(formState.bank_id)?.unit}). Pastikan unit sesuai dengan unit akun peserta.
-                </p>
-              )}
-              {participants.length > 0 && matchingModalParticipants.length === 0 && (
-                <p>
-                  Belum ada peserta aktif yang cocok dengan kombinasi unit &amp; target kelas ini. Kosongkan &quot;Target Kelas Peserta&quot; agar tampil untuk semua siswa dan guru di unit {formState.unit}.
-                </p>
-              )}
-            </div>
-          </div>
+              modalUnitMismatch;
+
+            return (
+              <div
+                className={`p-3 rounded-lg border text-xs flex items-start gap-2.5 ${
+                  hasWarning
+                    ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+                    : 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-900 text-emerald-900 dark:text-emerald-200'
+                }`}
+              >
+                {hasWarning ? (
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                ) : (
+                  <Users className="w-4 h-4 shrink-0 mt-0.5" />
+                )}
+                <div className="space-y-0.5">
+                  {formState.status === 'draft' ? (
+                    <p className="font-semibold">
+                      Status masih Draft — ujian belum akan muncul di akun peserta sampai diubah ke Terjadwal atau Berlangsung.
+                    </p>
+                  ) : (
+                    <p className="font-semibold">
+                      {participants.length > 0
+                        ? `Jadwal ini cocok untuk ${matchingModalParticipants.length} peserta aktif di ${
+                            formState.unit === 'Semua Unit' ? 'semua unit' : `unit ${formState.unit}`
+                          }${parsedTargetClasses.length ? ` (kelas: ${parsedTargetClasses.join(', ')})` : ' (Semua Kelas & Guru)'}.`
+                        : `Jadwal akan tampil untuk peserta ${
+                            formState.unit === 'Semua Unit' ? 'semua unit' : `unit ${formState.unit}`
+                          }${parsedTargetClasses.length ? ` (kelas: ${parsedTargetClasses.join(', ')})` : ' (Semua Kelas & Guru)'}.`}
+                    </p>
+                  )}
+                  {modalUnitMismatch && (
+                    <p>
+                      Perhatian: Unit jadwal ({formState.unit}) berbeda dengan unit Bank Soal ({selectedBankUnit}). Pastikan unit sesuai dengan unit akun peserta.
+                    </p>
+                  )}
+                  {participants.length > 0 && matchingModalParticipants.length === 0 && (
+                    <p>
+                      Belum ada peserta aktif yang cocok dengan kombinasi unit &amp; target kelas ini. Kosongkan &quot;Target Kelas Peserta&quot; agar tampil untuk semua siswa dan guru di unit tersebut.
+                    </p>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Exam Options */}
           <div className="pt-4 border-t border-slate-200 dark:border-slate-800">

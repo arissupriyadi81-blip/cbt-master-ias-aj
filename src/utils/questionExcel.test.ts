@@ -110,6 +110,20 @@ test('formatQuestionsForExcelExport and parseQuestionExcelRows round-trip all 6 
   assert.equal(reimported[1].data.options[0].is_correct, true);
   assert.equal(reimported[1].data.options[1].is_correct, false);
   assert.equal(reimported[2].data.options[1].match_target, 'Garam');
+
+  const richFormulaExport = formatQuestionsForExcelExport([
+    {
+      ...sampleQuestions[0],
+      prompt: '<p>Hasil dari <strong>2<sup>3</sup></strong> adalah?</p>',
+      options: [
+        { id: 'o1', question_id: 'q1', label: 'A', option_text: '<p>2<sup>3</sup> = 8</p>', is_correct: true, order_index: 0 },
+        { id: 'o2', question_id: 'q1', label: 'B', option_text: '<p>H<sub>2</sub>O</p>', is_correct: false, order_index: 1 },
+      ],
+    },
+  ]);
+  assert.equal(richFormulaExport[0].pertanyaan, 'Hasil dari 23 adalah?');
+  assert.equal(richFormulaExport[0].opsi_a, '23 = 8');
+  assert.equal(richFormulaExport[0].opsi_b, 'H2O');
 });
 
 test('parseQuestionExcelRows catches invalid question configurations cleanly', () => {

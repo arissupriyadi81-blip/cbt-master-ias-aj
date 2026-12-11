@@ -361,11 +361,11 @@ export function SessionReviewModal({
                                       : 'border-slate-200 dark:border-slate-800'
                                 }`}
                               >
-                                <span>
+                                <span className="inline-flex items-start gap-2">
                                   {item.question_type !== 'benar_salah' && (
-                                    <strong className="mr-2">{letter}.</strong>
+                                    <strong className="shrink-0">{letter}.</strong>
                                   )}
-                                  {opt.option_text}
+                                  <RichTextContent inline html={opt.option_text} />
                                 </span>
                                 <div className="flex items-center gap-2 shrink-0 text-[11px] font-semibold">
                                   {isPicked && (

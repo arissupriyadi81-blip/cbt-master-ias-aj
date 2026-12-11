@@ -26,9 +26,9 @@ import {
   type ValidatedImportQuestionRow,
 } from '../../utils/questionExcel';
 import {
-  EDUCATION_UNITS,
+  BANK_EDUCATION_UNITS,
   type AcademicYear,
-  type EducationUnit,
+  type BankEducationUnit,
   type Question,
   type QuestionBank,
   type Semester,
@@ -56,7 +56,7 @@ export function QuestionBanksPage() {
     name: '',
     exam_title: '',
     description: '',
-    unit: 'SD' as EducationUnit,
+    unit: 'SD' as BankEducationUnit,
     subject: '',
     class_name: '',
     academic_year_id: '',
@@ -451,10 +451,10 @@ export function QuestionBanksPage() {
                 onChange={(e) => setUnitFilter(e.target.value)}
                 className="px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               >
-                <option value="Semua">Semua Unit</option>
-                {EDUCATION_UNITS.map((u) => (
+                <option value="Semua">Filter: Semua Unit</option>
+                {BANK_EDUCATION_UNITS.map((u) => (
                   <option key={u} value={u}>
-                    {u}
+                    {u === 'Semua Unit' ? 'Lintas Unit (Semua Unit)' : u}
                   </option>
                 ))}
               </select>
@@ -519,13 +519,15 @@ export function QuestionBanksPage() {
               <select
                 value={formState.unit}
                 onChange={(e) =>
-                  setFormState({ ...formState, unit: e.target.value as EducationUnit })
+                  setFormState({ ...formState, unit: e.target.value as BankEducationUnit })
                 }
                 className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               >
-                {EDUCATION_UNITS.map((u) => (
+                {BANK_EDUCATION_UNITS.map((u) => (
                   <option key={u} value={u}>
-                    {u}
+                    {u === 'Semua Unit'
+                      ? 'Semua Unit (Lintas Unit: Pra Dasar, SD, SMP, SMA)'
+                      : u}
                   </option>
                 ))}
               </select>
@@ -694,9 +696,12 @@ export function QuestionBanksPage() {
                             : 'text-slate-600 dark:text-slate-400'
                         }
                       >
-                        {o.label}. {o.option_text}
-                        {o.match_target ? ` → ${o.match_target}` : ''}
-                        {o.is_correct ? ' (Benar)' : ''}
+                        <span className="inline-flex items-start gap-1.5">
+                          <span className="font-semibold shrink-0">{o.label}.</span>
+                          <RichTextContent inline html={o.option_text} />
+                          {o.match_target ? <span>→ {o.match_target}</span> : null}
+                          {o.is_correct ? <span>(Benar)</span> : null}
+                        </span>
                       </li>
                     ))}
                   </ul>

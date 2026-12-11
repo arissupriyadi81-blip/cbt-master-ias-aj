@@ -122,10 +122,13 @@ export function MonitoringPage() {
         kind === 'force-finish'
           ? 'Sesi dihentikan paksa dan jawaban disimpan'
           : kind === 'unblock'
-            ? 'Blokir peserta dibuka'
-            : 'Sesi ujian direset';
+            ? 'Blokir dibuka — peserta dapat melanjutkan ujian'
+            : row.session.status === 'diblokir'
+              ? 'Sesi diblokir dihapus — peserta dapat mengikuti ujian ulang'
+              : 'Sesi ujian direset';
       showToast(label, 'success');
       setConfirmAction(null);
+      setDetailModal(null);
       fetchMonitoring();
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Tindakan gagal diproses', 'error');
@@ -245,20 +248,35 @@ export function MonitoringPage() {
             </button>
           )}
           {canControl && r.session.status === 'diblokir' && (
-            <button
-              type="button"
-              onClick={() => setConfirmAction({ kind: 'unblock', row: r })}
-              aria-label={`Buka blokir ${r.participant.full_name}`}
-              className="p-1.5 rounded-lg border border-emerald-200 dark:border-emerald-900 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
-            >
-              <Unlock className="w-3.5 h-3.5" />
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => setConfirmAction({ kind: 'unblock', row: r })}
+                aria-label={`Lanjutkan sesi ${r.participant.full_name}`}
+                title="Buka blokir dan lanjutkan ujian"
+                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-medium border border-emerald-200 dark:border-emerald-900 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 whitespace-nowrap"
+              >
+                <Unlock className="w-3.5 h-3.5" />
+                <span>Lanjutkan</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmAction({ kind: 'reset', row: r })}
+                aria-label={`Ujian ulang ${r.participant.full_name}`}
+                title="Buka ujian ulang dari awal"
+                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-medium border border-sky-200 dark:border-sky-900 text-sky-700 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-950/40 whitespace-nowrap"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Ujian Ulang</span>
+              </button>
+            </>
           )}
-          {canControl && (
+          {canControl && r.session.status !== 'diblokir' && (
             <button
               type="button"
               onClick={() => setConfirmAction({ kind: 'reset', row: r })}
               aria-label={`Reset sesi ${r.participant.full_name}`}
+              title="Reset sesi ujian"
               className="p-1.5 rounded-lg border border-red-200 dark:border-red-900 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40"
             >
               <RotateCcw className="w-3.5 h-3.5" />
@@ -324,7 +342,7 @@ export function MonitoringPage() {
           <StatCard label="Sedang Ujian" value={data.summary.sedang_ujian} icon={<Activity className="w-4 h-4" />} accent="sky" />
           <StatCard label="Sudah Selesai" value={data.summary.selesai} icon={<CheckCircle2 className="w-4 h-4" />} accent="emerald" />
           <StatCard label="Terkena Blokir" value={data.summary.diblokir} icon={<Ban className="w-4 h-4" />} accent="red" />
-          <StatCard label="Total Pelanggaran" value={data.summary.total_violations} icon={<ShieldAlert className="w-4 h-4" />} accent="amber" />
+          <StatCard label="Pelanggaran" value={data.summary.total_violations} icon={<ShieldAlert className="w-4 h-4" />} accent="amber" />
         </div>
       )}
 
@@ -442,6 +460,32 @@ export function MonitoringPage() {
                 </div>
               )}
             </div>
+
+            {canControl && detailModal.row.session.status === 'diblokir' && (
+              <div className="p-3.5 rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50/70 dark:bg-amber-950/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <p className="text-xs text-amber-900 dark:text-amber-200">
+                  Peserta diblokir karena mencapai batas pelanggaran. Pilih <strong>Lanjutkan Sesi</strong> untuk melanjutkan jawaban sebelumnya, atau <strong>Buka Ujian Ulang</strong> untuk mengulang dari awal.
+                </p>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmAction({ kind: 'unblock', row: detailModal.row })}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-700 hover:bg-emerald-800 text-white"
+                  >
+                    <Unlock className="w-3.5 h-3.5" />
+                    <span>Lanjutkan Sesi</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmAction({ kind: 'reset', row: detailModal.row })}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border border-sky-600 text-sky-700 dark:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-950/40"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Buka Ujian Ulang</span>
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </Modal>
@@ -455,17 +499,27 @@ export function MonitoringPage() {
           confirmAction?.kind === 'force-finish'
             ? 'Hentikan Paksa Ujian'
             : confirmAction?.kind === 'unblock'
-              ? 'Buka Blokir Peserta'
-              : 'Reset Sesi Ujian'
+              ? 'Buka Blokir & Lanjutkan Sesi'
+              : confirmAction?.row.session.status === 'diblokir'
+                ? 'Buka Ujian Ulang'
+                : 'Reset Sesi Ujian'
         }
         description={
           confirmAction?.kind === 'force-finish'
             ? `Hentikan paksa ujian ${confirmAction.row.participant.full_name}? Jawaban yang sudah tersimpan akan langsung dinilai.`
             : confirmAction?.kind === 'unblock'
-              ? `Buka blokir sesi ujian ${confirmAction?.row.participant.full_name} agar dapat melanjutkan ujian?`
-              : `Reset sesi ${confirmAction?.row.participant.full_name}? Jawaban dan hasil sesi ini akan dihapus dan tindakan dicatat ke audit log.`
+              ? `Buka blokir sesi ujian ${confirmAction?.row.participant.full_name} dan reset hitungan pelanggaran agar peserta dapat melanjutkan ujian yang tertunda?`
+              : confirmAction?.row.session.status === 'diblokir'
+                ? `Hapus sesi yang diblokir beserta hasil sementaranya agar ${confirmAction?.row.participant.full_name} dapat mengikuti ujian ulang dari awal?`
+                : `Reset sesi ${confirmAction?.row.participant.full_name}? Jawaban dan hasil sesi ini akan dihapus dan tindakan dicatat ke audit log.`
         }
-        confirmLabel="Ya, Lanjutkan"
+        confirmLabel={
+          confirmAction?.kind === 'unblock'
+            ? 'Ya, Buka & Lanjutkan'
+            : confirmAction?.row.session.status === 'diblokir'
+              ? 'Ya, Buka Ujian Ulang'
+              : 'Ya, Lanjutkan'
+        }
       />
     </div>
   );
