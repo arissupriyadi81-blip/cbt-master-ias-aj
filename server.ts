@@ -183,13 +183,17 @@ function gradeQuestionServer(
         typeof answerValue === 'object' && !Array.isArray(answerValue)
           ? (answerValue as Record<string, string>)
           : {};
-      const expectedPairs = question.options.filter((o) => Boolean(o.match_target));
+      const expectedPairs = question.options.filter(
+        (o) => Boolean(o.match_target && o.match_target.trim() !== ''),
+      );
       if (expectedPairs.length === 0) {
         return { question_id: question.id, is_correct: false, points_earned: 0, max_points: maxPoints };
       }
       let matched = 0;
       for (const opt of expectedPairs) {
-        if (pairs[opt.id] && pairs[opt.id] === opt.match_target) matched++;
+        const picked = String(pairs[opt.id] ?? '').trim();
+        const target = String(opt.match_target ?? '').trim();
+        if (picked !== '' && picked === target) matched++;
       }
       return {
         question_id: question.id,
@@ -2302,6 +2306,87 @@ async function startServer() {
   );
 
   app.get(
+    '/api/results/schedule/:scheduleId/recap',
+    requireAuth,
+    requireRole(['administrator', 'operator']),
+    (req: AuthenticatedRequest, res: Response) => {
+      const db = loadDatabase();
+      const schedule = db.exam_schedules.find((s) => s.id === req.params.scheduleId);
+      if (!schedule) {
+        res.status(404).json({ error: 'Jadwal ujian tidak ditemukan.' });
+        return;
+      }
+      const userUnit = req.authUser!.unit;
+      if (
+        userUnit !== 'Semua Unit' &&
+        schedule.unit.trim().toLowerCase() !== 'semua unit' &&
+        schedule.unit !== userUnit
+      ) {
+        res.status(403).json({ error: 'Akses ditolak untuk unit ini.' });
+        return;
+      }
+      const bank = db.question_banks.find((b) => b.id === schedule.bank_id);
+      if (!bank) {
+        res.status(404).json({ error: 'Bank soal tidak ditemukan.' });
+        return;
+      }
+
+      const questions = [...db.questions]
+        .filter((q) => q.bank_id === schedule.bank_id)
+        .sort((a, b) => a.order_index - b.order_index);
+
+      const participantMap = new Map(db.participants.map((p) => [p.id, sanitizeParticipant(p)]));
+      const sessionMap = new Map(db.exam_sessions.map((s) => [s.id, s]));
+
+      const participants = db.exam_results
+        .filter((r) => r.schedule_id === schedule.id)
+        .map((r) => {
+          const participant = participantMap.get(r.participant_id);
+          const session = sessionMap.get(r.session_id);
+          if (!participant || !session) return null;
+          if (userUnit !== 'Semua Unit' && participant.unit !== userUnit) return null;
+
+          const ansMap = new Map(
+            db.exam_answers
+              .filter((a) => a.session_id === session.id)
+              .map((a) => [a.question_id, a]),
+          );
+          const answers = questions.map((q) => {
+            const ans = ansMap.get(q.id);
+            return {
+              question_id: q.id,
+              answer_value: ans ? ans.answer_value : null,
+              is_flagged: ans ? Boolean(ans.is_flagged) : false,
+              is_correct: ans
+                ? ans.is_correct
+                : q.question_type === 'uraian'
+                  ? null
+                  : false,
+              points_earned: ans ? Number(ans.points_earned || 0) : 0,
+            };
+          });
+
+          return {
+            session,
+            result: r,
+            participant,
+            answers,
+          };
+        })
+        .filter((item): item is NonNullable<typeof item> => item !== null)
+        .sort((a, b) => a.participant.full_name.localeCompare(b.participant.full_name, 'id'));
+
+      res.json({
+        schedule,
+        bank,
+        school_profile: db.school_profile,
+        questions,
+        participants,
+      });
+    },
+  );
+
+  app.get(
     '/api/results/:sessionId/review',
     requireAuth,
     requireRole(['administrator', 'operator']),
@@ -2701,12 +2786,20 @@ async function startServer() {
                   .filter(Boolean)
               : q.options;
 
+          const uniqueMatchTargets: string[] = [];
+          if (q.question_type === 'menjodohkan') {
+            const seenTargets = new Set<string>();
+            for (const o of q.options) {
+              const trimmedTarget = (o.match_target || '').trim();
+              if (trimmedTarget && !seenTargets.has(trimmedTarget)) {
+                seenTargets.add(trimmedTarget);
+                uniqueMatchTargets.push(trimmedTarget);
+              }
+            }
+          }
           const matchChoices =
             q.question_type === 'menjodohkan'
-              ? seededShuffleIds(
-                  q.options.map((o) => o.match_target || '').filter(Boolean),
-                  `${session.id}:match:${q.id}`,
-                )
+              ? seededShuffleIds(uniqueMatchTargets, `${session.id}:match:${q.id}`)
               : undefined;
 
           const relabeledOptions = relabelShuffledOptions(

@@ -366,3 +366,45 @@ export interface ScheduleQuestionAnalysis {
   correct_rate: number;
 }
 
+export interface ScheduleRecapAnswerEntry {
+  question_id: string;
+  answer_value: string | string[] | Record<string, string> | null;
+  is_flagged: boolean;
+  is_correct: boolean | null;
+  points_earned: number;
+}
+
+export interface ScheduleRecapParticipantRow {
+  session: ExamSession;
+  result: ExamResult;
+  participant: Participant;
+  answers: ScheduleRecapAnswerEntry[];
+}
+
+export interface ScheduleAnswerRecapData {
+  schedule: ExamSchedule;
+  bank: QuestionBank;
+  school_profile?: SchoolProfile;
+  questions: Question[];
+  participants: ScheduleRecapParticipantRow[];
+}
+
+export interface ScheduleOptionDistributionEntry {
+  option_id: string;
+  label: string;
+  option_text: string;
+  is_correct: boolean;
+  count: number;
+  percentage: number;
+}
+
+export interface ScheduleOptionDistribution {
+  question_id: string;
+  number: number;
+  question_type: QuestionType;
+  total_attempts: number;
+  blank_count: number;
+  entries: ScheduleOptionDistributionEntry[];
+}
+
+

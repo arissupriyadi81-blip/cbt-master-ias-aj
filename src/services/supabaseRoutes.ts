@@ -169,6 +169,14 @@ export function parseSupabaseRoute(rawUrl: string, method = 'GET'): SupabaseRout
       params: { scheduleId: decodeURIComponent(m[1]) },
     };
   }
+  m = pathname.match(/^\/api\/results\/schedule\/([^/]+)\/recap$/);
+  if (m && upperMethod === 'GET') {
+    return {
+      kind: 'rpc',
+      action: 'admin_schedule_answer_recap',
+      params: { scheduleId: decodeURIComponent(m[1]) },
+    };
+  }
   m = pathname.match(/^\/api\/results\/([^/]+)\/review$/);
   if (m && upperMethod === 'GET') {
     return {

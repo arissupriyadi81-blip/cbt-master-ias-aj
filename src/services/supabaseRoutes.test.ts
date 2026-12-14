@@ -117,6 +117,7 @@ test('SUPABASE_SCHEMA_SQL grants school_profiles permissions, secures credential
     ['/api/results', 'GET'],
     ['/api/results/1/review', 'GET'],
     ['/api/results/schedule/1/analysis', 'GET'],
+    ['/api/results/schedule/1/recap', 'GET'],
     ['/api/backup/logs', 'GET'],
     ['/api/backup/export', 'POST'],
     ['/api/backup/restore', 'POST'],
@@ -172,4 +173,6 @@ test('SUPABASE_SCHEMA_SQL supports Semua Unit bank/schedule access and full unbl
   assert.match(SUPABASE_SCHEMA_SQL, /LOWER\(TRIM\(v_sch\.unit\)\)\s*<>\s*'semua unit'/i);
   assert.match(SUPABASE_SCHEMA_SQL, /finished_at\s*=\s*NULL/);
   assert.match(SUPABASE_SCHEMA_SQL, /DELETE FROM public\.exam_results WHERE session_id = v_id/);
+  assert.match(SUPABASE_SCHEMA_SQL, /SELECT DISTINCT TRIM\(o\.match_target\) AS target/);
 });
+

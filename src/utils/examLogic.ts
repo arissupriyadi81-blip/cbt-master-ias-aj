@@ -152,7 +152,9 @@ export function gradeQuestion(
         typeof answerValue === 'object' && !Array.isArray(answerValue)
           ? (answerValue as Record<string, string>)
           : {};
-      const expectedPairs = question.options.filter((o) => Boolean(o.match_target));
+      const expectedPairs = question.options.filter(
+        (o) => Boolean(o.match_target && o.match_target.trim() !== ''),
+      );
       if (expectedPairs.length === 0) {
         return {
           question_id: question.id,
@@ -163,7 +165,9 @@ export function gradeQuestion(
       }
       let matched = 0;
       for (const opt of expectedPairs) {
-        if (pairs[opt.id] && pairs[opt.id] === opt.match_target) {
+        const picked = String(pairs[opt.id] ?? '').trim();
+        const target = String(opt.match_target ?? '').trim();
+        if (picked !== '' && picked === target) {
           matched++;
         }
       }
@@ -661,5 +665,24 @@ export function relabelShuffledOptions<T extends { id: string; label: string; op
     label: String.fromCharCode(65 + idx),
   }));
 }
+
+/**
+ * Deduplicates matching (menjodohkan) right-hand dropdown choices by trimmed text
+ * while preserving first-seen order and omitting blank entries.
+ */
+export function deduplicateMatchChoices(
+  choices: Array<string | null | undefined>,
+): string[] {
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const raw of choices) {
+    const trimmed = String(raw ?? '').trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    unique.push(trimmed);
+  }
+  return unique;
+}
+
 
 

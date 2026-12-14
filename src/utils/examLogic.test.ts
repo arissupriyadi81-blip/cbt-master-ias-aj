@@ -11,6 +11,7 @@ import {
   matchesScheduleForParticipant,
   matchesTargetClasses,
   relabelShuffledOptions,
+  deduplicateMatchChoices,
 } from './examLogic';
 import type { ExamResult, Question } from '../types';
 
@@ -282,5 +283,47 @@ test('relabelShuffledOptions keeps A-E positional labels fixed while shuffled op
   ];
   assert.deepEqual(relabelShuffledOptions('benar_salah', tf), tf);
 });
+
+test('deduplicateMatchChoices removes duplicate and empty match targets while trimming whitespace', () => {
+  const deduped = deduplicateMatchChoices([
+    'Mamalia',
+    'Unggas',
+    ' Mamalia ',
+    '',
+    '   ',
+    'Reptil',
+    'Unggas',
+    null,
+    undefined,
+  ]);
+  assert.deepEqual(deduped, ['Mamalia', 'Unggas', 'Reptil']);
+
+  // Grading a menjodohkan question where two prompts share the exact same target ("Mamalia")
+  const sharedTargetQuestion: Question = {
+    id: 'q-match-shared',
+    bank_id: 'b1',
+    question_type: 'menjodohkan',
+    prompt: 'Kelompokkan hewan berikut:',
+    options: [
+      { id: 'm1', question_id: 'q-match-shared', label: 'Kucing', option_text: 'Kucing', match_target: 'Mamalia ', is_correct: true, order_index: 0 },
+      { id: 'm2', question_id: 'q-match-shared', label: 'Sapi', option_text: 'Sapi', match_target: 'Mamalia', is_correct: true, order_index: 1 },
+      { id: 'm3', question_id: 'q-match-shared', label: 'Elang', option_text: 'Elang', match_target: 'Unggas', is_correct: true, order_index: 2 },
+    ],
+    weight: 30,
+    explanation: '',
+    difficulty: 'mudah',
+    order_index: 0,
+    created_at: now,
+    updated_at: now,
+  };
+  const graded = gradeQuestion(sharedTargetQuestion, {
+    m1: 'Mamalia',
+    m2: 'Mamalia',
+    m3: 'Unggas',
+  });
+  assert.equal(graded.is_correct, true);
+  assert.equal(graded.points_earned, 30);
+});
+
 
 

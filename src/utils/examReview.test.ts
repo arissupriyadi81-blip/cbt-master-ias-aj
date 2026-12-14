@@ -1,8 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { SessionReviewData, SessionReviewItem } from '../types';
+import type { Question, ScheduleRecapParticipantRow, SessionReviewData, SessionReviewItem } from '../types';
 import {
+  buildSessionReviewFromScheduleRecap,
+  computeScheduleOptionDistributions,
   computeSessionReviewSummary,
+  formatCompactRecapAnswer,
   formatCorrectKeyText,
   formatParticipantAnswerText,
   sanitizeReviewForParticipant,
@@ -215,3 +218,134 @@ test('sanitizeReviewForParticipant hides results when show_results=false and hid
   assert.equal(sanitizedWithExpl.items[0].options[0].is_correct, true);
   assert.equal(sanitizedWithExpl.items[1].correct_answer, 'klorofil|cahaya');
 });
+
+test('computeScheduleOptionDistributions, formatCompactRecapAnswer, and buildSessionReviewFromScheduleRecap work accurately', () => {
+  const now = '2026-12-10T00:00:00.000Z';
+  const questions: Question[] = [
+    {
+      id: 'q1',
+      bank_id: 'b1',
+      question_type: 'pilihan_ganda',
+      prompt: '<p>2 + 2 = ?</p>',
+      options: [
+        { id: 'o1', question_id: 'q1', label: 'A', option_text: '3', is_correct: false, order_index: 0 },
+        { id: 'o2', question_id: 'q1', label: 'B', option_text: '4', is_correct: true, order_index: 1 },
+      ],
+      weight: 10,
+      explanation: '2 + 2 = 4',
+      difficulty: 'mudah',
+      order_index: 0,
+      created_at: now,
+      updated_at: now,
+    },
+    {
+      id: 'q2',
+      bank_id: 'b1',
+      question_type: 'menjodohkan',
+      prompt: '<p>Jodohkan:</p>',
+      options: [
+        { id: 'm1', question_id: 'q2', label: 'Kucing', option_text: 'Kucing', match_target: 'Mamalia', is_correct: true, order_index: 0 },
+        { id: 'm2', question_id: 'q2', label: 'Sapi', option_text: 'Sapi', match_target: 'Mamalia', is_correct: true, order_index: 1 },
+      ],
+      weight: 10,
+      explanation: '',
+      difficulty: 'sedang',
+      order_index: 1,
+      created_at: now,
+      updated_at: now,
+    },
+  ];
+
+  const participantRow = (id: string, name: string, q1Ans: string | null, matchAns: Record<string, string> | null): ScheduleRecapParticipantRow => ({
+    participant: {
+      id,
+      full_name: name,
+      participant_code: `SD-${id}`,
+      unit: 'SD',
+      class_name: '6A',
+      category: 'Siswa',
+      username: `user_${id}`,
+      is_active: true,
+      has_password: true,
+      created_at: now,
+      updated_at: now,
+    },
+    session: {
+      id: `ses-${id}`,
+      schedule_id: 'sch-1',
+      participant_id: id,
+      attempt_number: 1,
+      status: 'selesai',
+      started_at: now,
+      last_active_at: now,
+      finished_at: now,
+      violation_count: 0,
+      connection_status: 'online',
+      question_order: ['q1', 'q2'],
+      created_at: now,
+      updated_at: now,
+    },
+    result: {
+      id: `res-${id}`,
+      session_id: `ses-${id}`,
+      schedule_id: 'sch-1',
+      participant_id: id,
+      score: q1Ans === 'o2' ? 20 : 10,
+      max_score: 20,
+      percentage: q1Ans === 'o2' ? 100 : 50,
+      kkm: 75,
+      is_passed: q1Ans === 'o2',
+      started_at: now,
+      finished_at: now,
+      duration_seconds: 120,
+      created_at: now,
+      updated_at: now,
+    },
+    answers: [
+      { question_id: 'q1', answer_value: q1Ans, is_flagged: false, is_correct: q1Ans === 'o2', points_earned: q1Ans === 'o2' ? 10 : 0 },
+      { question_id: 'q2', answer_value: matchAns, is_flagged: false, is_correct: Boolean(matchAns), points_earned: matchAns ? 10 : 0 },
+    ],
+  });
+
+  const rows = [
+    participantRow('1', 'Ahmad', 'o2', { m1: 'Mamalia', m2: 'Mamalia' }),
+    participantRow('2', 'Budi', 'o1', { m1: 'Mamalia', m2: 'Reptil' }),
+    participantRow('3', 'Citra', null, null),
+  ];
+
+  assert.equal(formatCompactRecapAnswer(questions[0], rows[0].answers[0]), 'B');
+  assert.equal(formatCompactRecapAnswer(questions[0], rows[2].answers[0]), '-');
+  assert.equal(formatCompactRecapAnswer(questions[1], rows[0].answers[1]), '2/2');
+  assert.equal(formatCompactRecapAnswer(questions[1], rows[1].answers[1]), '1/2');
+
+  const dists = computeScheduleOptionDistributions(questions, rows);
+  assert.equal(dists.length, 2);
+  assert.equal(dists[0].blank_count, 1);
+  assert.equal(dists[0].entries[0].count, 1); // A
+  assert.equal(dists[0].entries[1].count, 1); // B
+  assert.equal(dists[0].entries[1].is_correct, true);
+
+  const built = buildSessionReviewFromScheduleRecap(
+    {
+      schedule: {
+        id: 'sch-1', name: 'PAS IPA', bank_id: 'b1', exam_type: 'PAS', unit: 'SD', target_classes: [],
+        academic_year_id: 'ay1', semester_id: 's1', exam_date: '2026-12-10', start_time: '08:00', end_time: '09:00',
+        duration_minutes: 60, status: 'berlangsung', require_token: false, shuffle_questions: false, shuffle_options: false,
+        show_results: true, show_explanation: true, max_attempts: 1, auto_save: true, kkm_override: null, allow_navigation_jump: true,
+        anti_cheat: { detect_tab_switch: true, detect_focus_loss: true, block_copy_paste: true, block_right_click: true, require_fullscreen: false, detect_fullscreen_exit: true, max_violations: 3 },
+        created_by: 'u1', created_at: now, updated_at: now,
+      },
+      bank: {
+        id: 'b1', code: 'BS-1', name: 'Bank IPA', exam_title: 'PAS IPA', description: '', unit: 'SD',
+        subject: 'IPA', class_name: '6A', academic_year_id: 'ay1', semester_id: 's1', kkm: 75, status: 'aktif',
+        created_by: 'u1', created_at: now, updated_at: now,
+      },
+      questions,
+    },
+    rows[0],
+  );
+  assert.equal(built.items.length, 2);
+  assert.equal(built.items[0].is_correct, true);
+  assert.equal(built.can_show_explanation, true);
+});
+

@@ -1,6 +1,11 @@
 import type {
+  Question,
   QuestionType,
+  ScheduleAnswerRecapData,
+  ScheduleOptionDistribution,
   ScheduleQuestionAnalysis,
+  ScheduleRecapAnswerEntry,
+  ScheduleRecapParticipantRow,
   SessionReviewData,
   SessionReviewItem,
 } from '../types';
@@ -226,3 +231,153 @@ export function sortItemAnalysisByNumber(
 ): ScheduleQuestionAnalysis[] {
   return [...items].sort((a, b) => a.number - b.number);
 }
+
+/**
+ * Formats a compact answer badge string for a cell in the Schedule Recap Matrix.
+ */
+export function formatCompactRecapAnswer(
+  question: Question,
+  entry: Pick<ScheduleRecapAnswerEntry, 'answer_value'> | undefined,
+): string {
+  const val = entry?.answer_value;
+  if (!isAnswerProvided(val)) return '-';
+
+  if (question.question_type === 'pilihan_ganda' || question.question_type === 'benar_salah') {
+    const opt = question.options.find((o) => o.id === val || o.label === val);
+    if (!opt) return String(val);
+    return question.question_type === 'benar_salah'
+      ? stripRichTextToPlain(opt.option_text)
+      : opt.label;
+  }
+
+  if (question.question_type === 'pilihan_ganda_kompleks') {
+    const ids = Array.isArray(val) ? val : [];
+    const labels = question.options
+      .filter((o) => ids.includes(o.id))
+      .map((o) => o.label);
+    return labels.length > 0 ? labels.join(',') : '-';
+  }
+
+  if (question.question_type === 'menjodohkan') {
+    const pairs =
+      val && typeof val === 'object' && !Array.isArray(val)
+        ? (val as Record<string, string>)
+        : {};
+    const expected = question.options.filter((o) => Boolean(o.match_target?.trim()));
+    const matched = expected.filter(
+      (o) => String(pairs[o.id] ?? '').trim() === String(o.match_target ?? '').trim(),
+    ).length;
+    return `${matched}/${expected.length}`;
+  }
+
+  const plain = stripRichTextToPlain(typeof val === 'string' ? val : String(val ?? ''));
+  return plain.length > 22 ? `${plain.slice(0, 22)}...` : plain || '-';
+}
+
+/**
+ * Computes per-option selection distribution (analisis pengecoh) across a schedule's participants.
+ */
+export function computeScheduleOptionDistributions(
+  questions: Question[],
+  participants: ScheduleRecapParticipantRow[],
+): ScheduleOptionDistribution[] {
+  const totalAttempts = participants.length;
+  return questions.map((q, idx) => {
+    const counts = new Map<string, number>();
+    let blankCount = 0;
+
+    for (const row of participants) {
+      const entry = row.answers.find((a) => a.question_id === q.id);
+      const val = entry?.answer_value;
+      if (!isAnswerProvided(val)) {
+        blankCount++;
+        continue;
+      }
+      if (q.question_type === 'pilihan_ganda' || q.question_type === 'benar_salah') {
+        if (typeof val === 'string') {
+          counts.set(val, (counts.get(val) || 0) + 1);
+        }
+      } else if (q.question_type === 'pilihan_ganda_kompleks' && Array.isArray(val)) {
+        for (const id of new Set(val)) {
+          counts.set(id, (counts.get(id) || 0) + 1);
+        }
+      }
+    }
+
+    const entries =
+      q.question_type === 'pilihan_ganda' ||
+      q.question_type === 'pilihan_ganda_kompleks' ||
+      q.question_type === 'benar_salah'
+        ? q.options.map((opt) => {
+            const c = counts.get(opt.id) || 0;
+            return {
+              option_id: opt.id,
+              label: opt.label,
+              option_text: opt.option_text,
+              is_correct: Boolean(opt.is_correct),
+              count: c,
+              percentage: totalAttempts > 0 ? Number(((c / totalAttempts) * 100).toFixed(1)) : 0,
+            };
+          })
+        : [];
+
+    return {
+      question_id: q.id,
+      number: idx + 1,
+      question_type: q.question_type,
+      total_attempts: totalAttempts,
+      blank_count: blankCount,
+      entries,
+    };
+  });
+}
+
+/**
+ * Reconstructs a full SessionReviewData object from a ScheduleAnswerRecapData row
+ * so admins can open the detail review modal or export batch answer sheets directly.
+ */
+export function buildSessionReviewFromScheduleRecap(
+  recap: Pick<ScheduleAnswerRecapData, 'schedule' | 'bank' | 'questions'>,
+  row: ScheduleRecapParticipantRow,
+): SessionReviewData {
+  const answerMap = new Map(row.answers.map((a) => [a.question_id, a]));
+  const items: SessionReviewItem[] = recap.questions.map((q, idx) => {
+    const ans = answerMap.get(q.id);
+    return {
+      question_id: q.id,
+      number: idx + 1,
+      question_type: q.question_type,
+      prompt: q.prompt,
+      media_url: q.media_url,
+      weight: q.weight,
+      options: q.options.map((o) => ({
+        id: o.id,
+        label: o.label,
+        option_text: o.option_text,
+        match_target: o.match_target,
+        is_correct: o.is_correct,
+      })),
+      answer_value: ans ? ans.answer_value : null,
+      is_flagged: ans ? ans.is_flagged : false,
+      is_correct: ans
+        ? ans.is_correct
+        : q.question_type === 'uraian'
+          ? null
+          : false,
+      points_earned: ans ? Number(ans.points_earned || 0) : 0,
+      correct_answer: q.correct_answer,
+      explanation: q.explanation,
+    };
+  });
+
+  return {
+    session: row.session,
+    result: row.result,
+    participant: row.participant,
+    schedule: recap.schedule,
+    bank: recap.bank,
+    can_show_explanation: true,
+    items,
+  };
+}
+

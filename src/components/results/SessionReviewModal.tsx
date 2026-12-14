@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   CheckCircle2,
   ClipboardList,
+  Download,
+  FileSpreadsheet,
   HelpCircle,
   Lock,
   XCircle,
@@ -11,6 +13,14 @@ import {
 import { Modal } from '../common/Modal';
 import { RichTextContent } from '../common/RichTextContent';
 import { ImageLightboxModal } from '../common/ImageLightboxModal';
+import { useAuth } from '../../contexts/AuthContext';
+import { useToast } from '../../contexts/ToastContext';
+import {
+  downloadParticipantAnswerSheetDoc,
+  downloadParticipantAnswerSheetExcel,
+  toExportBrand,
+  type ExportBrandHeader,
+} from '../../utils/documentExport';
 import { isAnswerProvided } from '../../utils/examLogic';
 import {
   computeSessionReviewSummary,
@@ -26,6 +36,7 @@ interface SessionReviewModalProps {
   loading: boolean;
   error?: string | null;
   mode: 'admin' | 'participant';
+  brandHeader?: ExportBrandHeader;
 }
 
 type ReviewFilter = 'all' | 'correct' | 'incorrect' | 'manual' | 'unanswered';
@@ -37,7 +48,10 @@ export function SessionReviewModal({
   loading,
   error,
   mode,
+  brandHeader,
 }: SessionReviewModalProps) {
+  const { brand } = useAuth();
+  const { showToast } = useToast();
   const [filter, setFilter] = useState<ReviewFilter>('all');
   const [zoomImageUrl, setZoomImageUrl] = useState<string | null>(null);
 
@@ -79,13 +93,44 @@ export function SessionReviewModal({
             : undefined
         }
         footer={
-          <button
-            type="button"
-            onClick={handleClose}
-            className="px-4 py-2 text-xs font-semibold rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 hover:opacity-90"
-          >
-            Tutup Rekap
-          </button>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {mode === 'admin' && review && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    downloadParticipantAnswerSheetExcel(review);
+                    showToast('Lembar jawaban peserta (.xlsx) berhasil diunduh', 'success');
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                  <span>Export Excel</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    downloadParticipantAnswerSheetDoc({
+                      review,
+                      brand: brandHeader || toExportBrand(null, brand),
+                    });
+                    showToast('Lembar jawaban peserta (.doc) berhasil diunduh', 'success');
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Unduh Lembar Jawaban (.doc)</span>
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={handleClose}
+              className="px-4 py-2 text-xs font-semibold rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 hover:opacity-90"
+            >
+              Tutup Rekap
+            </button>
+          </div>
         }
       >
         {loading ? (

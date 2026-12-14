@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   ArrowLeft,
+  ChevronDown,
   Download,
   Edit2,
   FileSpreadsheet,
+  FileText,
   ImagePlus,
   Plus,
   Trash2,
@@ -18,8 +20,10 @@ import { ImageLightboxModal } from '../../components/common/ImageLightboxModal';
 import { RichTextContent } from '../../components/common/RichTextContent';
 import { RichTextEditor } from '../../components/common/RichTextEditor';
 import { QuestionImportModal } from '../../components/question-banks/QuestionImportModal';
+import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { apiFetch } from '../../services/api';
+import { downloadExamPaperDoc, toExportBrand } from '../../utils/documentExport';
 import { readValidatedQuestionImage } from '../../utils/imageUpload';
 import { isRichTextEmpty, sanitizeRichTextHtml } from '../../utils/richText';
 import {
@@ -74,11 +78,14 @@ function buildDefaultOptions(type: QuestionType): QuestionOption[] {
 export function QuestionBankEditorPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const { brand } = useAuth();
   const { showToast } = useToast();
 
   const [bank, setBank] = useState<QuestionBank | null>(null);
   const [questions, setQuestions] = useState<Question[]>([]);
   const [loading, setLoading] = useState(true);
+  const [downloadMenuOpen, setDownloadMenuOpen] = useState(false);
+  const downloadMenuRef = useRef<HTMLDivElement | null>(null);
 
   const [editorOpen, setEditorOpen] = useState(false);
   const [editing, setEditing] = useState<Question | null>(null);
@@ -120,6 +127,20 @@ export function QuestionBankEditorPage() {
   useEffect(() => {
     fetchQuestions();
   }, [fetchQuestions]);
+
+  useEffect(() => {
+    if (!downloadMenuOpen) return;
+    const handleOutside = (event: MouseEvent) => {
+      if (
+        downloadMenuRef.current &&
+        !downloadMenuRef.current.contains(event.target as Node)
+      ) {
+        setDownloadMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [downloadMenuOpen]);
 
   const openNewQuestion = () => {
     setEditing(null);
@@ -201,11 +222,18 @@ export function QuestionBankEditorPage() {
     const cleanPrompt = sanitizeRichTextHtml(prompt);
     const preparedOptions =
       qType === 'menjodohkan'
-        ? options.map((o, idx) => ({
-            ...o,
-            label: o.option_text || `Item ${idx + 1}`,
-            is_correct: true,
-          }))
+        ? options.map((o, idx) => {
+            const cleanLeft = o.option_text.trim();
+            const cleanRight = (o.match_target || '').trim();
+            return {
+              ...o,
+              label: cleanLeft || `Item ${idx + 1}`,
+              option_text: cleanLeft,
+              match_target: cleanRight,
+              is_correct: true,
+              order_index: idx,
+            };
+          })
         : qType === 'pilihan_ganda' || qType === 'pilihan_ganda_kompleks'
           ? options.map((o, idx) => ({
               ...o,
@@ -266,6 +294,7 @@ export function QuestionBankEditorPage() {
   };
 
   const handleExportExcel = () => {
+    setDownloadMenuOpen(false);
     if (!bank) return;
     if (questions.length === 0) {
       showToast('Belum ada butir soal untuk diekspor. Gunakan Download Template untuk contoh format.', 'warning');
@@ -273,6 +302,27 @@ export function QuestionBankEditorPage() {
     }
     exportQuestionsToExcel(bank, questions);
     showToast(`${questions.length} butir soal berhasil diekspor ke Excel`, 'success');
+  };
+
+  const handleDownloadQuestionDoc = (includeKeys: boolean) => {
+    setDownloadMenuOpen(false);
+    if (!bank) return;
+    if (questions.length === 0) {
+      showToast('Belum ada butir soal untuk diunduh.', 'warning');
+      return;
+    }
+    downloadExamPaperDoc({
+      bank,
+      questions,
+      brand: toExportBrand(null, brand),
+      includeKeys,
+    });
+    showToast(
+      includeKeys
+        ? 'Naskah soal & kunci jawaban (.doc) berhasil diunduh'
+        : 'Naskah soal ujian (.doc) berhasil diunduh',
+      'success',
+    );
   };
 
   const handleImportFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -369,14 +419,61 @@ export function QuestionBankEditorPage() {
               className="hidden"
             />
           </label>
-          <button
-            type="button"
-            onClick={handleExportExcel}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 hover:bg-slate-50 dark:hover:bg-slate-800"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Export Excel</span>
-          </button>
+          <div ref={downloadMenuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setDownloadMenuOpen((prev) => !prev)}
+              aria-expanded={downloadMenuOpen}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 hover:bg-slate-50 dark:hover:bg-slate-800"
+            >
+              <Download className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+              <span>Unduh Soal</span>
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+            </button>
+            {downloadMenuOpen && (
+              <div className="absolute right-0 mt-1.5 w-60 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg py-1.5 z-30">
+                <button
+                  type="button"
+                  onClick={() => handleDownloadQuestionDoc(false)}
+                  className="w-full px-3.5 py-2 text-left text-xs hover:bg-slate-50 dark:hover:bg-slate-800 flex items-start gap-2.5"
+                >
+                  <FileText className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-semibold text-slate-900 dark:text-slate-100">
+                      Naskah Soal (.doc)
+                    </p>
+                    <p className="text-[11px] text-slate-500">Siap cetak tanpa kunci jawaban</p>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDownloadQuestionDoc(true)}
+                  className="w-full px-3.5 py-2 text-left text-xs hover:bg-slate-50 dark:hover:bg-slate-800 flex items-start gap-2.5"
+                >
+                  <FileText className="w-4 h-4 text-sky-700 dark:text-sky-400 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-semibold text-slate-900 dark:text-slate-100">
+                      Soal + Kunci &amp; Pembahasan (.doc)
+                    </p>
+                    <p className="text-[11px] text-slate-500">Lengkap kunci jawaban &amp; pembahasan</p>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportExcel}
+                  className="w-full px-3.5 py-2 text-left text-xs hover:bg-slate-50 dark:hover:bg-slate-800 flex items-start gap-2.5 border-t border-slate-100 dark:border-slate-800 mt-1 pt-2"
+                >
+                  <FileSpreadsheet className="w-4 h-4 text-slate-600 dark:text-slate-300 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-semibold text-slate-900 dark:text-slate-100">
+                      Export Excel (.xlsx)
+                    </p>
+                    <p className="text-[11px] text-slate-500">Format tabel impor/ekspor soal</p>
+                  </div>
+                </button>
+              </div>
+            )}
+          </div>
           <button
             type="button"
             onClick={openNewQuestion}

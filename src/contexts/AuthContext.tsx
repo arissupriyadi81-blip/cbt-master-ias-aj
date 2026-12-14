@@ -7,6 +7,7 @@ interface PublicBrand {
   app_name: string;
   logo_url: string;
   system_info: string;
+  address?: string;
 }
 
 interface AuthContextValue {

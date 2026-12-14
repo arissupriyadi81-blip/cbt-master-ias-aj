@@ -21,7 +21,7 @@ import { SessionReviewModal } from '../../components/results/SessionReviewModal'
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { apiFetch } from '../../services/api';
-import { isAnswerProvided } from '../../utils/examLogic';
+import { deduplicateMatchChoices, isAnswerProvided } from '../../utils/examLogic';
 import { createExamAnswerSaver, type ExamSaveStatus } from '../../utils/examSaveQueue';
 import type {
   ExamResult,
@@ -767,39 +767,44 @@ export function StudentExamPage() {
                   <p className="text-xs text-slate-500">
                     Pasangkan setiap pernyataan kiri dengan jawaban kanan yang sesuai:
                   </p>
-                  {currentQuestion.options.map((opt) => {
-                    const pairs =
-                      currentAnswer?.answer_value &&
-                      typeof currentAnswer.answer_value === 'object' &&
-                      !Array.isArray(currentAnswer.answer_value)
-                        ? currentAnswer.answer_value
-                        : {};
-                    return (
-                      <div
-                        key={opt.id}
-                        className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center p-3 rounded-xl border border-slate-200 dark:border-slate-800"
-                      >
-                        <span className="text-sm font-medium">{opt.option_text}</span>
-                        <select
-                          aria-label={`Pasangan untuk ${opt.option_text}`}
-                          value={pairs[opt.id] || ''}
-                          onChange={(e) =>
-                            persistAnswer(currentQuestion.id, {
-                              answer_value: { ...pairs, [opt.id]: e.target.value },
-                            })
-                          }
-                          className="px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
-                        >
-                          <option value="">Pilih pasangan...</option>
-                          {(currentQuestion.match_choices || []).map((choice) => (
-                            <option key={choice} value={choice}>
-                              {choice}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
+                  {(() => {
+                    const matchChoices = deduplicateMatchChoices(
+                      currentQuestion.match_choices || [],
                     );
-                  })}
+                    return currentQuestion.options.map((opt) => {
+                      const pairs =
+                        currentAnswer?.answer_value &&
+                        typeof currentAnswer.answer_value === 'object' &&
+                        !Array.isArray(currentAnswer.answer_value)
+                          ? currentAnswer.answer_value
+                          : {};
+                      return (
+                        <div
+                          key={opt.id}
+                          className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center p-3 rounded-xl border border-slate-200 dark:border-slate-800"
+                        >
+                          <span className="text-sm font-medium">{opt.option_text}</span>
+                          <select
+                            aria-label={`Pasangan untuk ${opt.option_text}`}
+                            value={String(pairs[opt.id] || '').trim()}
+                            onChange={(e) =>
+                              persistAnswer(currentQuestion.id, {
+                                answer_value: { ...pairs, [opt.id]: e.target.value },
+                              })
+                            }
+                            className="px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                          >
+                            <option value="">Pilih pasangan...</option>
+                            {matchChoices.map((choice) => (
+                              <option key={choice} value={choice}>
+                                {choice}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      );
+                    });
+                  })()}
                 </div>
               )}
 

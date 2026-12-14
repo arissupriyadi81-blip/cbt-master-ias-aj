@@ -749,7 +749,7 @@ BEGIN
   ELSIF v_q.question_type = 'menjodohkan' THEN
     SELECT COUNT(*) INTO v_pair_count
     FROM public.question_options o
-    WHERE o.question_id = v_q.id AND COALESCE(o.match_target, '') <> '';
+    WHERE o.question_id = v_q.id AND COALESCE(TRIM(o.match_target), '') <> '';
 
     IF v_pair_count = 0 OR v_answer_type <> 'object' THEN
       RETURN QUERY SELECT FALSE, 0::numeric, v_max;
@@ -758,11 +758,11 @@ BEGIN
 
     v_matched := 0;
     FOR v_opt IN
-      SELECT id::text AS opt_id, match_target
+      SELECT id::text AS opt_id, TRIM(match_target) AS match_target
       FROM public.question_options
-      WHERE question_id = v_q.id AND COALESCE(match_target, '') <> ''
+      WHERE question_id = v_q.id AND COALESCE(TRIM(match_target), '') <> ''
     LOOP
-      IF COALESCE(p_answer ->> v_opt.opt_id, '') = v_opt.match_target THEN
+      IF TRIM(COALESCE(p_answer ->> v_opt.opt_id, '')) = v_opt.match_target THEN
         v_matched := v_matched + 1;
       END IF;
     END LOOP;
@@ -2560,6 +2560,88 @@ BEGIN
       ), '[]'::jsonb)
     );
 
+  ELSIF p_action = 'admin_schedule_answer_recap' THEN
+    IF v_actor_role NOT IN ('administrator', 'operator') THEN RAISE EXCEPTION '403:Akses ditolak.'; END IF;
+    v_id := (p_payload->>'scheduleId')::uuid;
+    SELECT * INTO v_sch FROM public.exam_schedules WHERE id = v_id;
+    IF NOT FOUND THEN RAISE EXCEPTION '404:Jadwal ujian tidak ditemukan.'; END IF;
+    IF v_actor_unit <> 'Semua Unit'
+       AND LOWER(TRIM(v_sch.unit)) <> 'semua unit'
+       AND LOWER(TRIM(v_sch.unit)) <> LOWER(TRIM(v_actor_unit)) THEN
+      RAISE EXCEPTION '403:Akses ditolak untuk unit ini.';
+    END IF;
+    SELECT * INTO v_src_bank FROM public.question_banks WHERE id = v_sch.bank_id;
+    IF NOT FOUND THEN RAISE EXCEPTION '404:Bank soal tidak ditemukan.'; END IF;
+    SELECT * INTO v_sp FROM public.school_profiles ORDER BY created_at ASC LIMIT 1;
+
+    RETURN jsonb_build_object(
+      'schedule', to_jsonb(v_sch) || jsonb_build_object(
+        'exam_date', v_sch.exam_date::text,
+        'start_time', to_char(v_sch.start_time, 'HH24:MI'),
+        'end_time', to_char(v_sch.end_time, 'HH24:MI')
+      ),
+      'bank', to_jsonb(v_src_bank),
+      'school_profile', to_jsonb(v_sp),
+      'questions', COALESCE((
+        SELECT jsonb_agg(
+          to_jsonb(q) || jsonb_build_object(
+            'correct_answer', CASE
+              WHEN q.correct_answer IS NULL OR jsonb_typeof(q.correct_answer) = 'null' THEN NULL
+              WHEN jsonb_typeof(q.correct_answer) = 'string' THEN q.correct_answer #>> '{}'
+              ELSE q.correct_answer::text
+            END,
+            'options', COALESCE((
+              SELECT jsonb_agg(to_jsonb(o) ORDER BY o.order_index ASC)
+              FROM public.question_options o WHERE o.question_id = q.id
+            ), '[]'::jsonb)
+          )
+          ORDER BY q.order_index ASC, q.created_at ASC
+        )
+        FROM public.questions q
+        WHERE q.bank_id = v_sch.bank_id
+      ), '[]'::jsonb),
+      'participants', COALESCE((
+        SELECT jsonb_agg(
+          jsonb_build_object(
+            'session', to_jsonb(ses),
+            'result', to_jsonb(r),
+            'participant', jsonb_build_object(
+              'id', p.id, 'full_name', p.full_name, 'participant_code', p.participant_code,
+              'unit', p.unit, 'class_name', p.class_name, 'category', p.category,
+              'username', p.username, 'is_active', p.is_active,
+              'has_password', EXISTS(SELECT 1 FROM public.app_credentials c WHERE c.account_id = p.id),
+              'created_at', p.created_at, 'updated_at', p.updated_at
+            ),
+            'answers', COALESCE((
+              SELECT jsonb_agg(
+                jsonb_build_object(
+                  'question_id', q.id,
+                  'answer_value', a.answer_value,
+                  'is_flagged', COALESCE(a.is_flagged, FALSE),
+                  'is_correct', CASE
+                    WHEN a.id IS NOT NULL THEN a.is_correct
+                    WHEN q.question_type = 'uraian' THEN NULL
+                    ELSE FALSE
+                  END,
+                  'points_earned', COALESCE(a.points_earned, 0)
+                )
+                ORDER BY q.order_index ASC, q.created_at ASC
+              )
+              FROM public.questions q
+              LEFT JOIN public.exam_answers a ON a.session_id = ses.id AND a.question_id = q.id
+              WHERE q.bank_id = v_sch.bank_id
+            ), '[]'::jsonb)
+          )
+          ORDER BY p.full_name ASC
+        )
+        FROM public.exam_results r
+        JOIN public.exam_sessions ses ON ses.id = r.session_id
+        JOIN public.participants p ON p.id = r.participant_id
+        WHERE r.schedule_id = v_sch.id
+          AND (v_actor_unit = 'Semua Unit' OR LOWER(TRIM(p.unit)) = LOWER(TRIM(v_actor_unit)))
+      ), '[]'::jsonb)
+    );
+
   ELSIF p_action = 'list_backup_logs' THEN
     IF v_actor_role <> 'administrator' THEN RAISE EXCEPTION '403:Hanya Administrator yang dapat mengakses backup.'; END IF;
     RETURN jsonb_build_object(
@@ -2959,8 +3041,12 @@ BEGIN
             'media_url', q.media_url,
             'weight', q.weight,
             'match_choices', CASE WHEN q.question_type = 'menjodohkan' THEN (
-              SELECT COALESCE(jsonb_agg(o.match_target ORDER BY md5(v_sess.id::text || ':match:' || q.id::text || ':' || o.id::text)), '[]'::jsonb)
-              FROM public.question_options o WHERE o.question_id = q.id AND COALESCE(o.match_target, '') <> ''
+              SELECT COALESCE(jsonb_agg(dedup.target ORDER BY md5(v_sess.id::text || ':match:' || q.id::text || ':' || dedup.target)), '[]'::jsonb)
+              FROM (
+                SELECT DISTINCT TRIM(o.match_target) AS target
+                FROM public.question_options o
+                WHERE o.question_id = q.id AND COALESCE(TRIM(o.match_target), '') <> ''
+              ) dedup
             ) ELSE NULL END,
             'options', COALESCE((
               SELECT jsonb_agg(

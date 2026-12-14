@@ -7,6 +7,7 @@ import {
   Eye,
   FilePlus2,
   FileSpreadsheet,
+  FileText,
   Plus,
   Trash2,
   Upload,
@@ -19,6 +20,7 @@ import { QuestionImportModal } from '../../components/question-banks/QuestionImp
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { apiFetch } from '../../services/api';
+import { downloadExamPaperDoc, toExportBrand } from '../../utils/documentExport';
 import {
   downloadQuestionTemplateExcel,
   exportQuestionsToExcel,
@@ -35,7 +37,7 @@ import {
 } from '../../types';
 
 export function QuestionBanksPage() {
-  const { user } = useAuth();
+  const { user, brand } = useAuth();
   const { showToast } = useToast();
   const navigate = useNavigate();
 
@@ -231,6 +233,32 @@ export function QuestionBanksPage() {
     }
   };
 
+  const handleDownloadExamDoc = async (b: QuestionBank, includeKeys: boolean) => {
+    try {
+      const res = await apiFetch<{ bank: QuestionBank; questions: Question[] }>(
+        `/api/question-banks/${b.id}/questions`,
+      );
+      if (res.questions.length === 0) {
+        showToast('Belum ada soal di bank soal ini untuk diunduh', 'warning');
+        return;
+      }
+      downloadExamPaperDoc({
+        bank: res.bank,
+        questions: res.questions,
+        brand: toExportBrand(null, brand),
+        includeKeys,
+      });
+      showToast(
+        includeKeys
+          ? 'Naskah soal dan kunci jawaban (.doc) berhasil diunduh'
+          : 'Naskah soal ujian (.doc) berhasil diunduh',
+        'success',
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal mengunduh naskah soal', 'error');
+    }
+  };
+
   const handleImportQuestionsExcel = async (
     e: ChangeEvent<HTMLInputElement>,
     bank: QuestionBank,
@@ -354,8 +382,18 @@ export function QuestionBanksPage() {
           </button>
           <button
             type="button"
+            onClick={() => handleDownloadExamDoc(b, false)}
+            aria-label={`Unduh Naskah Soal ${b.name}`}
+            title="Unduh Naskah Soal (.doc)"
+            className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
+            <FileText className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+          </button>
+          <button
+            type="button"
             onClick={() => handleExportExcel(b)}
             aria-label={`Export Excel ${b.name}`}
+            title="Export Excel (.xlsx)"
             className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
           >
             <Download className="w-3.5 h-3.5" />
@@ -647,18 +685,56 @@ export function QuestionBanksPage() {
         size="lg"
         footer={
           previewBank && (
-            <button
-              type="button"
-              onClick={() => {
-                const id = previewBank.bank.id;
-                setPreviewBank(null);
-                navigate(`/bank-soal/${id}`);
-              }}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white"
-            >
-              <FilePlus2 className="w-4 h-4" />
-              <span>Buka Editor Soal</span>
-            </button>
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              {previewBank.questions.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      downloadExamPaperDoc({
+                        bank: previewBank.bank,
+                        questions: previewBank.questions,
+                        brand: toExportBrand(null, brand),
+                        includeKeys: false,
+                      });
+                      showToast('Naskah soal ujian (.doc) berhasil diunduh', 'success');
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    <FileText className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
+                    <span>Unduh Soal (.doc)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      downloadExamPaperDoc({
+                        bank: previewBank.bank,
+                        questions: previewBank.questions,
+                        brand: toExportBrand(null, brand),
+                        includeKeys: true,
+                      });
+                      showToast('Naskah soal + kunci (.doc) berhasil diunduh', 'success');
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Soal + Kunci (.doc)</span>
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  const bankId = previewBank.bank.id;
+                  setPreviewBank(null);
+                  navigate(`/bank-soal/${bankId}`);
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white"
+              >
+                <FilePlus2 className="w-4 h-4" />
+                <span>Buka Editor Soal</span>
+              </button>
+            </div>
           )
         }
       >
